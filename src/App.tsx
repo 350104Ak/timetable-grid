@@ -288,6 +288,16 @@ const GENERATOR_STYLES = `
     font-size: 13px;
     font-weight: 600;
   }
+  .unsaved-note {
+    margin-bottom: 12px;
+    padding: 8px 12px;
+    border-radius: 6px;
+    background: #fffbeb;
+    border: 1px solid #fde68a;
+    color: #92400e;
+    font-size: 12px;
+    font-weight: 600;
+  }
   .alert-error {
     margin-bottom: 14px;
     padding: 10px 14px;
@@ -524,6 +534,7 @@ export default function App(): React.ReactElement {
   const [confirmResetOpen, setConfirmResetOpen] = useState<boolean>(false);
 
   const [draft, setDraft] = useState<Institution>(() => cloneInstitution(institution));
+  const [hasDraftChanges, setHasDraftChanges] = useState<boolean>(false);
 
   const [listTab, setListTab] = useState<ListTab>('classes');
   const [actionTab, setActionTab] = useState<ActionTab>('classes');
@@ -566,13 +577,10 @@ export default function App(): React.ReactElement {
     });
   }, []);
 
-  const commitImmediate = useCallback((updater: (prev: Institution) => Institution, msg?: string): void => {
+  const stageDraft = useCallback((updater: (prev: Institution) => Institution, msg?: string): void => {
     setValidationError('');
-    setInstitution((prevInst) => {
-      const next = normalizeInstitution(updater(prevInst));
-      setDraft(cloneInstitution(next));
-      return next;
-    });
+    setDraft((prevDraft) => normalizeInstitution(updater(prevDraft)));
+    setHasDraftChanges(true);
     if (msg) setStatusMessage(msg);
   }, []);
 
@@ -588,20 +596,24 @@ export default function App(): React.ReactElement {
 
   const handleGenerate = (): void => {
     setValidationError('');
+    if (hasDraftChanges) {
+      triggerShake('Click Save before generating to apply draft changes.');
+      return;
+    }
     if (institution.config.periods.length === 0 || teachingPeriodsCount === 0) {
-      triggerShake('Add at least one teaching period in Actions -> Periods before generating.');
+      triggerShake('Add at least one teaching period in Actions -> Periods and click Save before generating.');
       return;
     }
     if (institution.classes.length === 0) {
-      triggerShake('Add at least one class before generating a timetable.');
+      triggerShake('Add at least one class and click Save before generating.');
       return;
     }
     if (institution.teachers.length === 0) {
-      triggerShake('Add at least one teacher before generating a timetable.');
+      triggerShake('Add at least one teacher and click Save before generating.');
       return;
     }
     if (institution.subjects.length === 0) {
-      triggerShake('Add at least one subject before generating a timetable.');
+      triggerShake('Add at least one subject and click Save before generating.');
       return;
     }
     setConfirmResetOpen(false);
@@ -612,8 +624,9 @@ export default function App(): React.ReactElement {
     const normalized = normalizeInstitution(draft);
     setInstitution(normalized);
     setDraft(cloneInstitution(normalized));
+    setHasDraftChanges(false);
     setValidationError('');
-    setStatusMessage('All edits and settings saved.');
+    setStatusMessage('Changes saved.');
   };
 
   const handleConfirmReset = (): void => {
@@ -621,6 +634,7 @@ export default function App(): React.ReactElement {
     setInstitution(fresh);
     setLockedSlots([]);
     setDraft(cloneInstitution(fresh));
+    setHasDraftChanges(false);
     setSelectedTeacherId('');
     setClassNameInput('');
     setTeacherNameInput('');
@@ -699,7 +713,7 @@ export default function App(): React.ReactElement {
       return;
     }
     const id = `cls_${Date.now()}`;
-    commitImmediate((prev) => {
+    stageDraft((prev) => {
       const defaultRoomId = prev.rooms.find((r) => r.type === 'classroom')?.id;
       const createdAllocs = createAutoAllocationsForClass(
         id,
@@ -716,7 +730,7 @@ export default function App(): React.ReactElement {
         ],
         allocations: [...prev.allocations, ...createdAllocs],
       };
-    }, `Class "${trimmed}" added.`);
+    }, `Added "${trimmed}" to draft — click Save.`);
     setClassNameInput('');
   };
 
@@ -733,7 +747,7 @@ export default function App(): React.ReactElement {
       triggerShake('No valid class names found in file.');
       return;
     }
-    commitImmediate((prev) => {
+    stageDraft((prev) => {
       const defaultRoomId = prev.rooms.find((r) => r.type === 'classroom')?.id;
       const added: ClassGroup[] = names.map((n, idx) => ({
         id: `cls_${Date.now()}_${idx}`,
@@ -756,7 +770,7 @@ export default function App(): React.ReactElement {
         classes: [...prev.classes, ...added],
         allocations: [...prev.allocations, ...allocs],
       };
-    }, `Imported ${names.length} classes from ${file.name}.`);
+    }, `Added ${names.length} classes to draft — click Save.`);
   };
 
   const handleAddTeacher = (e: React.FormEvent): void => {
@@ -768,7 +782,7 @@ export default function App(): React.ReactElement {
     }
     const code = (teacherCodeInput.trim() || trimmed.slice(0, 3)).toUpperCase();
     const id = `tch_${Date.now()}`;
-    commitImmediate((prev) => {
+    stageDraft((prev) => {
       const teacher: Teacher = {
         id,
         name: trimmed,
@@ -780,7 +794,7 @@ export default function App(): React.ReactElement {
         availability: makeAvailability(prev.config.workingDays.length, prev.config.periods.length, true),
       };
       return { ...prev, teachers: [...prev.teachers, teacher] };
-    }, `Teacher "${trimmed}" added.`);
+    }, `Added "${trimmed}" to draft — click Save.`);
     setSelectedTeacherId(id);
     setTeacherNameInput('');
     setTeacherCodeInput('');
@@ -805,8 +819,8 @@ export default function App(): React.ReactElement {
           maxPeriodsPerWeek: 30,
           maxConsecutivePeriods: 3,
           availability: makeAvailability(
-            institution.config.workingDays.length,
-            institution.config.periods.length,
+            draft.config.workingDays.length,
+            draft.config.periods.length,
             true,
           ),
         };
@@ -816,9 +830,9 @@ export default function App(): React.ReactElement {
       triggerShake('No valid teacher names found in file.');
       return;
     }
-    commitImmediate(
+    stageDraft(
       (prev) => ({ ...prev, teachers: [...prev.teachers, ...added] }),
-      `Imported ${added.length} teachers from ${file.name}.`,
+      `Added ${added.length} teachers to draft — click Save.`,
     );
     setSelectedTeacherId((prev) => prev || added[0].id);
   };
@@ -833,7 +847,7 @@ export default function App(): React.ReactElement {
     const code = (subjectCodeInput.trim() || trimmed.slice(0, 3)).toUpperCase();
     const periodsVal = clampPeriods(subjectPeriodsInput, DEFAULT_SUBJECT_PERIODS);
     const subId = `sub_${Date.now()}`;
-    commitImmediate(
+    stageDraft(
       (prev) => ({
         ...prev,
         subjects: [...prev.subjects, buildSubjectRecord(subId, trimmed, code, prev.subjects)],
@@ -845,7 +859,7 @@ export default function App(): React.ReactElement {
           prev.teachers,
         ),
       }),
-      `Subject "${trimmed}" (${code}) added (${periodsVal} periods/wk).`,
+      `Added "${trimmed}" to draft — click Save.`,
     );
     setSubjectNameInput('');
     setSubjectCodeInput('');
@@ -866,14 +880,14 @@ export default function App(): React.ReactElement {
       const rawPeriods =
         r.periods || r.periodsperweek || r.periods_per_week || r['max periods'] || r.maxweek || '';
       const id = `sub_${Date.now()}_${idx}`;
-      added.push(buildSubjectRecord(id, name, code, institution.subjects));
+      added.push(buildSubjectRecord(id, name, code, draft.subjects));
       periodMap.set(id, clampPeriods(rawPeriods, DEFAULT_SUBJECT_PERIODS));
     });
     if (!added.length) {
       triggerShake('No valid subjects found in file.');
       return;
     }
-    commitImmediate((prev) => {
+    stageDraft((prev) => {
       let nextAllocs = [...prev.allocations];
       for (const s of added) {
         nextAllocs = upsertSubjectAllocation(
@@ -889,7 +903,7 @@ export default function App(): React.ReactElement {
         subjects: [...prev.subjects, ...added],
         allocations: nextAllocs,
       };
-    }, `Imported ${added.length} subjects from ${file.name}.`);
+    }, `Added ${added.length} subjects to draft — click Save.`);
   };
 
   const handleAddPeriod = (e: React.FormEvent): void => {
@@ -897,16 +911,16 @@ export default function App(): React.ReactElement {
     const fallbackLabel =
       newPeriodKind === 'break'
         ? 'Break'
-        : `P${institution.config.periods.filter((p) => p.kind === 'teaching').length + 1}`;
+        : `P${draft.config.periods.filter((p) => p.kind === 'teaching').length + 1}`;
     const label = newPeriodLabel.trim() || fallbackLabel;
     const nextPeriod: PeriodDefinition = {
-      index: institution.config.periods.length,
+      index: draft.config.periods.length,
       label,
       startTime: newPeriodStart || '09:00',
       endTime: newPeriodEnd || '09:45',
       kind: newPeriodKind,
     };
-    commitImmediate((prev) => {
+    stageDraft((prev) => {
       const updated = reindexPeriods([...prev.config.periods, nextPeriod]);
       return {
         ...prev,
@@ -920,25 +934,25 @@ export default function App(): React.ReactElement {
           ),
         })),
       };
-    }, `"${label}" (${newPeriodKind}) added.`);
+    }, `Added "${label}" to draft — click Save.`);
     setNewPeriodLabel('');
   };
 
   const handleRemovePeriod = (indexToRemove: number): void => {
-    const target = institution.config.periods[indexToRemove];
+    const target = draft.config.periods[indexToRemove];
     if (!target) return;
-    const remainingTeaching = institution.config.periods.filter(
+    const remainingTeaching = draft.config.periods.filter(
       (p, idx) => idx !== indexToRemove && p.kind === 'teaching',
     ).length;
     if (
       target.kind === 'teaching' &&
       remainingTeaching === 0 &&
-      institution.config.periods.length > 1
+      draft.config.periods.length > 1
     ) {
       triggerShake('At least one teaching period must remain when periods are present.');
       return;
     }
-    commitImmediate((prev) => {
+    stageDraft((prev) => {
       const updated = reindexPeriods(prev.config.periods.filter((_, idx) => idx !== indexToRemove));
       return {
         ...prev,
@@ -952,18 +966,18 @@ export default function App(): React.ReactElement {
           ),
         })),
       };
-    }, `"${target.label}" removed.`);
+    }, `Removed "${target.label}" in draft — click Save.`);
   };
 
   const handleToggleDay = (day: WorkingDay): void => {
     if (
-      institution.config.workingDays.includes(day) &&
-      institution.config.workingDays.length <= 1
+      draft.config.workingDays.includes(day) &&
+      draft.config.workingDays.length <= 1
     ) {
       triggerShake('At least one working day must remain active.');
       return;
     }
-    commitImmediate((prev) => {
+    stageDraft((prev) => {
       const exists = prev.config.workingDays.includes(day);
       const nextDays = exists
         ? prev.config.workingDays.filter((d) => d !== day)
@@ -980,7 +994,7 @@ export default function App(): React.ReactElement {
           ),
         })),
       };
-    }, `Working days updated.`);
+    }, 'Working days updated in draft — click Save.');
   };
 
   const activeTeacher = useMemo(
@@ -1091,6 +1105,12 @@ export default function App(): React.ReactElement {
         <div className="alert-info">{statusMessage}</div>
       )}
 
+      {hasDraftChanges && (
+        <div className="unsaved-note">
+          Draft has unsaved changes — click Save to apply.
+        </div>
+      )}
+
       <section className="generator-section">
         <div className="section-header-bar">
           <h2 className="section-heading">List / Details</h2>
@@ -1111,9 +1131,7 @@ export default function App(): React.ReactElement {
         {listTab === 'classes' && (
           <div className="card-grid">
             {institution.classes.length === 0 ? (
-              <div style={{ fontSize: 13, color: '#64748b' }}>
-                No classes added yet. Use Actions -&gt; Classes to add.
-              </div>
+              <div style={{ fontSize: 13, color: '#64748b' }}>No classes added yet.</div>
             ) : (
               institution.classes.map((c) => (
                 <div key={c.id} className="item-card">
@@ -1127,9 +1145,7 @@ export default function App(): React.ReactElement {
         {listTab === 'teachers' && (
           <div className="card-grid">
             {institution.teachers.length === 0 ? (
-              <div style={{ fontSize: 13, color: '#64748b' }}>
-                No teachers added yet. Use Actions -&gt; Teachers to add.
-              </div>
+              <div style={{ fontSize: 13, color: '#64748b' }}>No teachers added yet.</div>
             ) : (
               institution.teachers.map((t) => {
                 const subLabels = t.subjectIds
@@ -1159,9 +1175,7 @@ export default function App(): React.ReactElement {
         {listTab === 'subjects' && (
           <div className="card-grid">
             {institution.subjects.length === 0 ? (
-              <div style={{ fontSize: 13, color: '#64748b' }}>
-                No subjects added yet. Use Actions -&gt; Subjects to add.
-              </div>
+              <div style={{ fontSize: 13, color: '#64748b' }}>No subjects added yet.</div>
             ) : (
               institution.subjects.map((s) => (
                 <div key={s.id} className="item-card">
@@ -1199,9 +1213,7 @@ export default function App(): React.ReactElement {
         {listTab === 'periods' && (
           <div className="period-list">
             {institution.config.periods.length === 0 ? (
-              <div style={{ fontSize: 13, color: '#64748b' }}>
-                No periods added yet. Use Actions -&gt; Periods to add.
-              </div>
+              <div style={{ fontSize: 13, color: '#64748b' }}>No periods added yet.</div>
             ) : (
               institution.config.periods.map((p) => (
                 <div
@@ -1244,7 +1256,6 @@ export default function App(): React.ReactElement {
               type="button"
               onClick={handleSaveDraft}
               className="btn-mode active-add"
-              title="Save edits"
             >
               Save
             </button>
@@ -1313,7 +1324,7 @@ export default function App(): React.ReactElement {
                     value={c.name}
                     onChange={(e) => {
                       const val = e.target.value;
-                      setDraft((prev) => ({
+                      stageDraft((prev) => ({
                         ...prev,
                         classes: prev.classes.map((item) =>
                           item.id === c.id ? { ...item, name: val } : item,
@@ -1331,16 +1342,16 @@ export default function App(): React.ReactElement {
 
         {actionTab === 'classes' && actionMode === 'remove' && (
           <div className="card-grid">
-            {institution.classes.length === 0 ? (
+            {draft.classes.length === 0 ? (
               <div style={{ fontSize: 13, color: '#64748b' }}>No classes to remove.</div>
             ) : (
-              institution.classes.map((c) => (
+              draft.classes.map((c) => (
                 <div key={c.id} className="item-card">
                   <strong>{c.name}</strong>
                   <button
                     type="button"
                     onClick={() =>
-                      commitImmediate(
+                      stageDraft(
                         (prev) => ({
                           ...prev,
                           classes: prev.classes.filter((item) => item.id !== c.id),
@@ -1348,7 +1359,7 @@ export default function App(): React.ReactElement {
                             (a) => !a.target.classIds.includes(c.id),
                           ),
                         }),
-                        `Class "${c.name}" removed.`,
+                        `Removed "${c.name}" from draft — click Save.`,
                       )
                     }
                     className="btn-remove-item"
@@ -1419,7 +1430,7 @@ export default function App(): React.ReactElement {
                       value={activeTeacher.name}
                       onChange={(e) => {
                         const val = e.target.value;
-                        setDraft((prev) => ({
+                        stageDraft((prev) => ({
                           ...prev,
                           teachers: prev.teachers.map((t) =>
                             t.id === activeTeacher.id ? { ...t, name: val } : t,
@@ -1433,7 +1444,7 @@ export default function App(): React.ReactElement {
                       value={activeTeacher.code}
                       onChange={(e) => {
                         const val = e.target.value.toUpperCase();
-                        setDraft((prev) => ({
+                        stageDraft((prev) => ({
                           ...prev,
                           teachers: prev.teachers.map((t) =>
                             t.id === activeTeacher.id ? { ...t, code: val } : t,
@@ -1452,10 +1463,10 @@ export default function App(): React.ReactElement {
 
         {actionTab === 'teachers' && actionMode === 'remove' && (
           <div className="card-grid">
-            {institution.teachers.length === 0 ? (
+            {draft.teachers.length === 0 ? (
               <div style={{ fontSize: 13, color: '#64748b' }}>No teachers to remove.</div>
             ) : (
-              institution.teachers.map((t) => (
+              draft.teachers.map((t) => (
                 <div key={t.id} className="item-card">
                   <strong>
                     {t.name} ({t.code})
@@ -1463,7 +1474,7 @@ export default function App(): React.ReactElement {
                   <button
                     type="button"
                     onClick={() =>
-                      commitImmediate(
+                      stageDraft(
                         (prev) => ({
                           ...prev,
                           teachers: prev.teachers.filter((item) => item.id !== t.id),
@@ -1472,7 +1483,7 @@ export default function App(): React.ReactElement {
                             teacherIds: a.teacherIds.filter((tid) => tid !== t.id),
                           })),
                         }),
-                        `Teacher "${t.name}" removed.`,
+                        `Removed "${t.name}" from draft — click Save.`,
                       )
                     }
                     className="btn-remove-item"
@@ -1543,7 +1554,7 @@ export default function App(): React.ReactElement {
                     value={s.name}
                     onChange={(e) => {
                       const val = e.target.value;
-                      setDraft((prev) => ({
+                      stageDraft((prev) => ({
                         ...prev,
                         subjects: prev.subjects.map((item) =>
                           item.id === s.id ? { ...item, name: val } : item,
@@ -1558,7 +1569,7 @@ export default function App(): React.ReactElement {
                       value={s.code}
                       onChange={(e) => {
                         const val = e.target.value.toUpperCase();
-                        setDraft((prev) => ({
+                        stageDraft((prev) => ({
                           ...prev,
                           subjects: prev.subjects.map((item) =>
                             item.id === s.id ? { ...item, code: val } : item,
@@ -1575,7 +1586,7 @@ export default function App(): React.ReactElement {
                       value={getSubjectPeriodsPerWeek(draft, s.id)}
                       onChange={(e) => {
                         const pVal = clampPeriods(e.target.value, DEFAULT_SUBJECT_PERIODS);
-                        setDraft((prev) => ({
+                        stageDraft((prev) => ({
                           ...prev,
                           allocations: upsertSubjectAllocation(
                             prev.allocations,
@@ -1598,10 +1609,10 @@ export default function App(): React.ReactElement {
 
         {actionTab === 'subjects' && actionMode === 'remove' && (
           <div className="card-grid">
-            {institution.subjects.length === 0 ? (
+            {draft.subjects.length === 0 ? (
               <div style={{ fontSize: 13, color: '#64748b' }}>No subjects to remove.</div>
             ) : (
-              institution.subjects.map((s) => (
+              draft.subjects.map((s) => (
                 <div key={s.id} className="item-card">
                   <strong>
                     {s.name} ({s.code})
@@ -1609,7 +1620,7 @@ export default function App(): React.ReactElement {
                   <button
                     type="button"
                     onClick={() =>
-                      commitImmediate(
+                      stageDraft(
                         (prev) => ({
                           ...prev,
                           subjects: prev.subjects.filter((item) => item.id !== s.id),
@@ -1619,7 +1630,7 @@ export default function App(): React.ReactElement {
                             subjectIds: t.subjectIds.filter((sid) => sid !== s.id),
                           })),
                         }),
-                        `Subject "${s.name}" removed.`,
+                        `Removed "${s.name}" from draft — click Save.`,
                       )
                     }
                     className="btn-remove-item"
@@ -1635,7 +1646,7 @@ export default function App(): React.ReactElement {
         {actionTab === 'days' && (
           <div className="days-grid">
             {ALL_DAYS.map((d) => {
-              const active = institution.config.workingDays.includes(d);
+              const active = draft.config.workingDays.includes(d);
               return (
                 <button
                   key={d}
@@ -1687,10 +1698,10 @@ export default function App(): React.ReactElement {
             </form>
 
             <div className="period-list">
-              {institution.config.periods.length === 0 ? (
+              {draft.config.periods.length === 0 ? (
                 <div style={{ fontSize: 13, color: '#64748b' }}>No periods added yet.</div>
               ) : (
-                institution.config.periods.map((p, idx) => (
+                draft.config.periods.map((p, idx) => (
                   <div
                     key={`${idx}_${p.label}`}
                     className={`period-row ${p.kind === 'break' ? 'break-row' : ''}`}
@@ -1701,7 +1712,7 @@ export default function App(): React.ReactElement {
                         value={p.label}
                         onChange={(e) => {
                           const val = e.target.value;
-                          setDraft((prev) => ({
+                          stageDraft((prev) => ({
                             ...prev,
                             config: {
                               ...prev.config,
@@ -1718,7 +1729,7 @@ export default function App(): React.ReactElement {
                         value={p.kind}
                         onChange={(e) => {
                           const kindVal = e.target.value as PeriodKind;
-                          setDraft((prev) => ({
+                          stageDraft((prev) => ({
                             ...prev,
                             config: {
                               ...prev.config,
@@ -1738,7 +1749,7 @@ export default function App(): React.ReactElement {
                         value={p.startTime}
                         onChange={(e) => {
                           const val = e.target.value;
-                          setDraft((prev) => ({
+                          stageDraft((prev) => ({
                             ...prev,
                             config: {
                               ...prev.config,
@@ -1755,7 +1766,7 @@ export default function App(): React.ReactElement {
                         value={p.endTime}
                         onChange={(e) => {
                           const val = e.target.value;
-                          setDraft((prev) => ({
+                          stageDraft((prev) => ({
                             ...prev,
                             config: {
                               ...prev.config,
@@ -1837,7 +1848,7 @@ export default function App(): React.ReactElement {
                       value={t.maxPeriodsPerDay}
                       onChange={(e) => {
                         const val = clampLimit(e.target.value, 0, 20, 6);
-                        setDraft((prev) => ({
+                        stageDraft((prev) => ({
                           ...prev,
                           teachers: prev.teachers.map((item) =>
                             item.id === t.id ? { ...item, maxPeriodsPerDay: val } : item,
@@ -1864,7 +1875,7 @@ export default function App(): React.ReactElement {
                       value={t.maxPeriodsPerWeek}
                       onChange={(e) => {
                         const val = clampLimit(e.target.value, 0, 80, 30);
-                        setDraft((prev) => ({
+                        stageDraft((prev) => ({
                           ...prev,
                           teachers: prev.teachers.map((item) =>
                             item.id === t.id ? { ...item, maxPeriodsPerWeek: val } : item,
@@ -1891,7 +1902,7 @@ export default function App(): React.ReactElement {
                       value={t.maxConsecutivePeriods}
                       onChange={(e) => {
                         const val = clampLimit(e.target.value, 1, 10, 3);
-                        setDraft((prev) => ({
+                        stageDraft((prev) => ({
                           ...prev,
                           teachers: prev.teachers.map((item) =>
                             item.id === t.id ? { ...item, maxConsecutivePeriods: val } : item,
@@ -1931,7 +1942,7 @@ export default function App(): React.ReactElement {
                         value={String(alloc.blockSize ?? 1)}
                         onChange={(e) => {
                           const val = toBlockSize(e.target.value);
-                          setDraft((prev) => ({
+                          stageDraft((prev) => ({
                             ...prev,
                             allocations: prev.allocations.map((item) =>
                               item.id === alloc.id ? { ...item, blockSize: val } : item,
