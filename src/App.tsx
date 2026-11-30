@@ -32,7 +32,7 @@ const DEFAULT_SUBJECT_PERIODS = 4;
 type ListTab = 'classes' | 'teachers' | 'subjects' | 'days' | 'periods';
 type ActionTab = 'classes' | 'teachers' | 'subjects' | 'days' | 'periods';
 type ActionMode = 'add' | 'remove' | 'edit';
-type AdvancedTab = 'concessions' | 'blocking' | 'constraints';
+type AdvancedTab = 'concessions' | 'blocking';
 
 const GENERATOR_STYLES = `
   @keyframes subtleShake {
@@ -966,14 +966,6 @@ export default function App(): React.ReactElement {
     return map;
   }, [solver.result, institution.config.workingDays, institution.config.periods]);
 
-  const constraintEntries = useMemo(
-    () =>
-      Object.entries(draft.constraints as unknown as Record<string, unknown>).filter(
-        ([, v]) => typeof v === 'boolean',
-      ) as [string, boolean][],
-    [draft.constraints],
-  );
-
   return (
     <main className="generator-shell">
       <style>{GENERATOR_STYLES}</style>
@@ -1775,13 +1767,6 @@ export default function App(): React.ReactElement {
             </button>
             <button
               type="button"
-              onClick={() => setAdvancedTab('constraints')}
-              className={`btn-tab ${advancedTab === 'constraints' ? 'active' : ''}`}
-            >
-              Constraints
-            </button>
-            <button
-              type="button"
               onClick={handleSaveDraft}
               className="btn-mode active-add"
             >
@@ -1905,31 +1890,6 @@ export default function App(): React.ReactElement {
                 );
               })
             )}
-          </div>
-        )}
-
-        {advancedTab === 'constraints' && (
-          <div className="adv-grid">
-            {constraintEntries.map(([key, enabled]) => (
-              <button
-                key={key}
-                type="button"
-                onClick={() => {
-                  setDraft((prev) => ({
-                    ...prev,
-                    constraints: {
-                      ...prev.constraints,
-                      [key]: !enabled,
-                    },
-                  }));
-                  setIsDirty(true);
-                }}
-                className={`day-toggle-btn ${enabled ? 'active-day' : 'leave-day'}`}
-              >
-                <span>{key}</span>
-                <span>{enabled ? 'Enabled' : 'Disabled'}</span>
-              </button>
-            ))}
           </div>
         )}
       </section>
