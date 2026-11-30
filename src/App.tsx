@@ -1,3 +1,4 @@
+import PeriodClassSelect from './periods/PeriodClassSelect';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
 import { DEFAULT_CONSTRAINTS } from './types/timetable';
