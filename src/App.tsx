@@ -28,11 +28,80 @@ const ALL_DAYS: WorkingDay[] = [
 ];
 
 const DEFAULT_SUBJECT_PERIODS = 4;
+const DEFAULT_MAX_CONSECUTIVE = 1;
 
 type ListTab = 'classes' | 'teachers' | 'subjects' | 'days' | 'periods';
 type ActionTab = 'classes' | 'teachers' | 'subjects' | 'days' | 'periods';
 type ActionMode = 'add' | 'remove' | 'edit';
 type AdvancedTab = 'concessions' | 'blocking';
+
+type PeriodDisabledMap = Record<string, WorkingDay[]>;
+
+function getPeriodKey(p: PeriodDefinition, idx: number): string {
+  const rec = p as unknown as Record<string, unknown>;
+  if (typeof rec.id === 'string' && rec.id.trim()) return rec.id;
+  return `period_${idx}_${p.label}`;
+}
+
+function readDisabledDaysByPeriod(inst: Institution): PeriodDisabledMap {
+  const rec = inst.config as unknown as Record<string, unknown>;
+  const raw = rec.disabledDaysByPeriod;
+  if (!raw || typeof raw !== 'object') return {};
+  const result: PeriodDisabledMap = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (Array.isArray(v)) {
+      result[k] = v.filter((d): d is WorkingDay =>
+        ALL_DAYS.includes(d as WorkingDay),
+      );
+    }
+  }
+  return result;
+}
+
+function writeDisabledDaysByPeriod(
+  inst: Institution,
+  map: PeriodDisabledMap,
+): Institution {
+  return {
+    ...inst,
+    config: {
+      ...inst.config,
+      disabledDaysByPeriod: map,
+    } as Institution['config'],
+  };
+}
+
+function parseTimeToMinutes(timeStr: string): number | null {
+  const match = /^(\d{1,2}):(\d{2})$/.exec(timeStr.trim());
+  if (!match) return null;
+  const h = Number(match[1]);
+  const m = Number(match[2]);
+  if (h < 0 || h > 23 || m < 0 || m > 59) return null;
+  return h * 60 + m;
+}
+
+function formatMinutesToTime(totalMinutes: number): string {
+  const wrapped = ((totalMinutes % 1440) + 1440) % 1440;
+  const h = Math.floor(wrapped / 60);
+  const m = wrapped % 60;
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+}
+
+function getDurationMinutes(startStr: string, endStr: string, fallback = 45): number {
+  const startMin = parseTimeToMinutes(startStr);
+  const endMin = parseTimeToMinutes(endStr);
+  if (startMin === null || endMin === null) return fallback;
+  const diff = endMin - startMin;
+  if (diff > 0 && diff <= 360) return diff;
+  return fallback;
+}
+
+function computeNextEndTime(startStr: string, gapMinutes: number): string {
+  const startMin = parseTimeToMinutes(startStr);
+  if (startMin === null) return '09:45';
+  const safeGap = gapMinutes > 0 && gapMinutes <= 360 ? gapMinutes : 45;
+  return formatMinutesToTime(startMin + safeGap);
+}
 
 const GENERATOR_STYLES = `
   @keyframes subtleShake {
@@ -255,6 +324,27 @@ const GENERATOR_STYLES = `
     background: #fee2e2;
     color: #991b1b;
   }
+  .btn-clear-time {
+    padding: 6px 10px;
+    min-height: 36px;
+    border-radius: 6px;
+    border: 1px solid #cbd5e1;
+    background: #f1f5f9;
+    color: #334155;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background-color 0.15s ease, color 0.15s ease;
+  }
+  .btn-clear-time:hover {
+    background: #e2e8f0;
+    color: #0f172a;
+  }
+  .time-control-group {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
   .mode-bar {
     display: flex;
     flex-wrap: wrap;
@@ -318,18 +408,57 @@ const GENERATOR_STYLES = `
   }
   .period-row {
     display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
+    flex-direction: column;
+    gap: 8px;
     padding: 10px 12px;
     border: 1px solid #e2e8f0;
     border-radius: 8px;
     background: #f8fafc;
   }
+  .period-row-top {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
   .period-row.break-row {
     background: #fffbeb;
     border-color: #fde68a;
+  }
+  .period-day-unselect-box {
+    border-top: 1px dashed #cbd5e1;
+    padding-top: 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .period-day-unselect-title {
+    font-size: 11px;
+    font-weight: 700;
+    color: #475569;
+  }
+  .period-day-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .period-day-chip {
+    padding: 4px 9px;
+    border-radius: 999px;
+    border: 1px solid #cbd5e1;
+    background: #ffffff;
+    color: #0f172a;
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+  }
+  .period-day-chip.unselected {
+    background: #fef2f2;
+    border-color: #fca5a5;
+    color: #b91c1c;
+    text-decoration: line-through;
   }
   .badge-teaching {
     background: #dbeafe;
@@ -425,8 +554,8 @@ const GENERATOR_STYLES = `
   }
   .adv-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
-    gap: 10px;
+    grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+    gap: 12px;
   }
   .adv-card {
     border: 1px solid #e2e8f0;
@@ -455,6 +584,13 @@ const GENERATOR_STYLES = `
     .action-form .btn-mode,
     .action-form .btn-tab {
       width: 100% !important;
+      min-height: 42px;
+    }
+    .time-control-group {
+      width: 100%;
+    }
+    .time-control-group .field-input {
+      flex: 1;
       min-height: 42px;
     }
     .tab-row .btn-tab,
@@ -566,7 +702,8 @@ export function createBlankInstitution(): Institution {
       workingDays,
       periods,
       halfDayStartPeriod: 0,
-    },
+      disabledDaysByPeriod: {},
+    } as Institution['config'],
     classes: [],
     subBatches: [],
     subjects: [],
@@ -633,18 +770,26 @@ export default function App(): React.ReactElement {
   const [advancedTab, setAdvancedTab] = useState<AdvancedTab>('concessions');
 
   const [selectedTeacherId, setSelectedTeacherId] = useState<string>('');
+  const [selectedEditClassId, setSelectedEditClassId] = useState<string>('');
+  const [selectedRemoveClassId, setSelectedRemoveClassId] = useState<string>('');
+  const [selectedRemoveTeacherId, setSelectedRemoveTeacherId] = useState<string>('');
+  const [selectedEditSubjectId, setSelectedEditSubjectId] = useState<string>('');
+  const [selectedRemoveSubjectId, setSelectedRemoveSubjectId] = useState<string>('');
+
   const [classNameInput, setClassNameInput] = useState<string>('');
   const [teacherNameInput, setTeacherNameInput] = useState<string>('');
   const [teacherCodeInput, setTeacherCodeInput] = useState<string>('');
   const [subjectNameInput, setSubjectNameInput] = useState<string>('');
   const [subjectCodeInput, setSubjectCodeInput] = useState<string>('');
   const [subjectPeriodsInput, setSubjectPeriodsInput] = useState<string>('');
-  const [subjectClassIdInput, setSubjectClassIdInput] = useState<string>('ALL');
+  const [subjectClassIdInput, setSubjectClassIdInput] = useState<string>('');
 
   const [newPeriodLabel, setNewPeriodLabel] = useState<string>('');
   const [newPeriodStart, setNewPeriodStart] = useState<string>('09:00');
   const [newPeriodEnd, setNewPeriodEnd] = useState<string>('09:45');
+  const [periodGapMinutes, setPeriodGapMinutes] = useState<number>(45);
   const [newPeriodKind, setNewPeriodKind] = useState<PeriodKind>('teaching');
+  const [newPeriodUnselectedDays, setNewPeriodUnselectedDays] = useState<WorkingDay[]>([]);
 
   const solver = useTimetableSolver();
   const shakeTimerRef = useRef<number | null>(null);
@@ -681,6 +826,14 @@ export default function App(): React.ReactElement {
     [institution.config.periods],
   );
 
+  const visibleListPeriods = useMemo(
+    () =>
+      institution.config.periods
+        .map((period, idx) => ({ period, idx }))
+        .filter(({ period }) => period.kind !== 'break'),
+    [institution.config.periods],
+  );
+
   const getSubjectPeriodsPerWeek = (inst: Institution, subjectId: string): number => {
     const found = inst.allocations.find((a) => a.subjectId === subjectId);
     return clampPeriods(found?.periodsPerWeek, DEFAULT_SUBJECT_PERIODS);
@@ -699,6 +852,87 @@ export default function App(): React.ReactElement {
       .map((cid) => inst.classes.find((c) => c.id === cid)?.name)
       .filter((n): n is string => Boolean(n))
       .join(', ');
+  };
+
+  const isTeacherDayDisabled = (
+    teacher: Teacher,
+    dayIndex: number,
+    periodsCount: number,
+  ): boolean => {
+    if (periodsCount <= 0) return false;
+    const row = teacher.availability?.[dayIndex];
+    if (!Array.isArray(row) || row.length === 0) return false;
+    return row.every((val) => val === false);
+  };
+
+  const isTeacherPeriodDisabled = (
+    teacher: Teacher,
+    periodIndex: number,
+    daysCount: number,
+  ): boolean => {
+    if (daysCount <= 0) return false;
+    return Array.from({ length: daysCount }, (_, dIdx) =>
+      teacher.availability?.[dIdx]?.[periodIndex] === false,
+    ).every(Boolean);
+  };
+
+  const toggleTeacherDayOff = (teacherId: string, dayIndex: number): void => {
+    stageDraft((prev) => {
+      const pCount = prev.config.periods.length;
+      const dCount = prev.config.workingDays.length;
+      return {
+        ...prev,
+        teachers: prev.teachers.map((t) => {
+          if (t.id !== teacherId) return t;
+          const avail = resizeAvailability(t.availability, dCount, pCount);
+          const currentlyOff = isTeacherDayDisabled(t, dayIndex, pCount);
+          avail[dayIndex] = Array.from({ length: pCount }, () => !currentlyOff);
+          return { ...t, availability: avail };
+        }),
+      };
+    }, 'Teacher day availability updated in draft — click Save.');
+  };
+
+  const toggleTeacherPeriodOff = (teacherId: string, periodIndex: number): void => {
+    stageDraft((prev) => {
+      const pCount = prev.config.periods.length;
+      const dCount = prev.config.workingDays.length;
+      return {
+        ...prev,
+        teachers: prev.teachers.map((t) => {
+          if (t.id !== teacherId) return t;
+          const avail = resizeAvailability(t.availability, dCount, pCount);
+          const currentlyOff = isTeacherPeriodDisabled(t, periodIndex, dCount);
+          for (let dIdx = 0; dIdx < dCount; dIdx++) {
+            avail[dIdx][periodIndex] = !currentlyOff;
+          }
+          return { ...t, availability: avail };
+        }),
+      };
+    }, 'Teacher period availability updated in draft — click Save.');
+  };
+
+  const toggleNewPeriodDay = (day: WorkingDay): void => {
+    setNewPeriodUnselectedDays((prev) =>
+      prev.includes(day) ? prev.filter((d) => d !== day) : [...prev, day],
+    );
+  };
+
+  const toggleExistingPeriodDisabledDay = (periodKey: string, day: WorkingDay): void => {
+    stageDraft((prev) => {
+      const currentMap = readDisabledDaysByPeriod(prev);
+      const currentDays = currentMap[periodKey] ?? [];
+      const nextDays = currentDays.includes(day)
+        ? currentDays.filter((d) => d !== day)
+        : [...currentDays, day];
+      const nextMap: PeriodDisabledMap = { ...currentMap };
+      if (nextDays.length === 0) {
+        delete nextMap[periodKey];
+      } else {
+        nextMap[periodKey] = nextDays;
+      }
+      return writeDisabledDaysByPeriod(prev, nextMap);
+    }, 'Period day exceptions updated in draft — click Save.');
   };
 
   const handleGenerate = (): void => {
@@ -743,14 +977,23 @@ export default function App(): React.ReactElement {
     setDraft(cloneInstitution(fresh));
     setHasDraftChanges(false);
     setSelectedTeacherId('');
+    setSelectedEditClassId('');
+    setSelectedRemoveClassId('');
+    setSelectedRemoveTeacherId('');
+    setSelectedEditSubjectId('');
+    setSelectedRemoveSubjectId('');
     setClassNameInput('');
     setTeacherNameInput('');
     setTeacherCodeInput('');
     setSubjectNameInput('');
     setSubjectCodeInput('');
     setSubjectPeriodsInput('');
-    setSubjectClassIdInput('ALL');
+    setSubjectClassIdInput('');
     setNewPeriodLabel('');
+    setNewPeriodStart('09:00');
+    setNewPeriodEnd('09:45');
+    setPeriodGapMinutes(45);
+    setNewPeriodUnselectedDays([]);
     setValidationError('');
     setConfirmResetOpen(false);
     solver.reset();
@@ -766,6 +1009,10 @@ export default function App(): React.ReactElement {
   ): LessonAllocation[] => {
     if (teachers.length === 0) return [];
     return subjects.flatMap((sub, idx) => {
+      const hasExplicitClassScope = existingAllocations.some(
+        (a) => a.subjectId === sub.id && a.target.classIds.length > 0,
+      );
+      if (hasExplicitClassScope) return [];
       const matchedTeacher =
         teachers.find((t) => t.subjectIds.includes(sub.id)) ??
         teachers[(idx + classIndex) % teachers.length];
@@ -789,14 +1036,11 @@ export default function App(): React.ReactElement {
     periodsPerWeek: number,
     classes: ClassGroup[],
     teachers: Teacher[],
-    selectedClassScope: string,
+    selectedClassId: string,
     subjectIndex = 0,
   ): LessonAllocation[] => {
     const clamped = clampPeriods(periodsPerWeek, DEFAULT_SUBJECT_PERIODS);
-    const targetClasses =
-      selectedClassScope && selectedClassScope !== 'ALL'
-        ? classes.filter((c) => c.id === selectedClassScope)
-        : classes;
+    const targetClasses = classes.filter((c) => c.id === selectedClassId);
     if (targetClasses.length === 0) return [];
 
     const fallbackTeacherId =
@@ -818,44 +1062,38 @@ export default function App(): React.ReactElement {
     periodsPerWeek: number,
     classes: ClassGroup[],
     teachers: Teacher[],
-    selectedClassScope = 'ALL',
+    selectedClassId: string,
     subjectIndex = 0,
   ): LessonAllocation[] => {
     const clamped = clampPeriods(periodsPerWeek, DEFAULT_SUBJECT_PERIODS);
     const existingForSub = allocations.filter((a) => a.subjectId === subjectId);
     if (existingForSub.length > 0) {
-      const desiredClassIds =
-        selectedClassScope && selectedClassScope !== 'ALL'
-          ? [selectedClassScope]
-          : classes.map((c) => c.id);
-
       const updatedExisting = allocations.map((a) =>
         a.subjectId === subjectId ? { ...a, periodsPerWeek: clamped } : a,
       );
-
-      if (desiredClassIds.length === 0) return updatedExisting;
+      if (!selectedClassId) return updatedExisting;
 
       const presentClassIds = new Set(
         existingForSub.flatMap((a) => a.target.classIds),
       );
-      const missingClassIds = desiredClassIds.filter((cid) => !presentClassIds.has(cid));
-      if (missingClassIds.length === 0) return updatedExisting;
+      if (presentClassIds.has(selectedClassId)) return updatedExisting;
 
       const fallbackTeacherId =
         existingForSub[0].teacherIds[0] ??
         teachers[subjectIndex % Math.max(1, teachers.length)]?.id ??
         'tch_default';
 
-      const extraAllocs: LessonAllocation[] = missingClassIds.map((cid, idx) => ({
-        id: `alloc_sub_${subjectId}_${cid}_${Date.now()}_${idx}`,
-        subjectId,
-        teacherIds: [fallbackTeacherId],
-        target: { classIds: [cid], subBatchIds: [] },
-        periodsPerWeek: clamped,
-        blockSize: toBlockSize(1),
-      }));
-
-      return [...updatedExisting, ...extraAllocs];
+      return [
+        ...updatedExisting,
+        {
+          id: `alloc_sub_${subjectId}_${selectedClassId}_${Date.now()}`,
+          subjectId,
+          teacherIds: [fallbackTeacherId],
+          target: { classIds: [selectedClassId], subBatchIds: [] },
+          periodsPerWeek: clamped,
+          blockSize: toBlockSize(1),
+        },
+      ];
     }
 
     const created = buildAllocationsForSubject(
@@ -863,7 +1101,7 @@ export default function App(): React.ReactElement {
       clamped,
       classes,
       teachers,
-      selectedClassScope,
+      selectedClassId,
       subjectIndex,
     );
     return [...allocations, ...created];
@@ -954,7 +1192,7 @@ export default function App(): React.ReactElement {
         subjectIds: [],
         maxPeriodsPerDay: 6,
         maxPeriodsPerWeek: 30,
-        maxConsecutivePeriods: 3,
+        maxConsecutivePeriods: DEFAULT_MAX_CONSECUTIVE,
         availability: makeAvailability(prev.config.workingDays.length, prev.config.periods.length, true),
       };
       return { ...prev, teachers: [...prev.teachers, teacher] };
@@ -981,7 +1219,7 @@ export default function App(): React.ReactElement {
           subjectIds: [],
           maxPeriodsPerDay: 6,
           maxPeriodsPerWeek: 30,
-          maxConsecutivePeriods: 3,
+          maxConsecutivePeriods: DEFAULT_MAX_CONSECUTIVE,
           availability: makeAvailability(
             draft.config.workingDays.length,
             draft.config.periods.length,
@@ -1008,12 +1246,16 @@ export default function App(): React.ReactElement {
       triggerShake('Please enter a subject name.');
       return;
     }
+    if (!subjectClassIdInput) {
+      triggerShake('Please select a class for this subject (class selection is mandatory).');
+      return;
+    }
     const code = (subjectCodeInput.trim() || trimmed.slice(0, 3)).toUpperCase();
     const periodsVal = clampPeriods(subjectPeriodsInput, DEFAULT_SUBJECT_PERIODS);
     const subId = `sub_${Date.now()}`;
-    const chosenClassScope = subjectClassIdInput;
+    const chosenClassId = subjectClassIdInput;
     stageDraft(
-      (prev, ) => ({
+      (prev) => ({
         ...prev,
         subjects: [...prev.subjects, buildSubjectRecord(subId, trimmed, code, prev.subjects)],
         allocations: upsertSubjectAllocation(
@@ -1022,7 +1264,7 @@ export default function App(): React.ReactElement {
           periodsVal,
           prev.classes,
           prev.teachers,
-          chosenClassScope,
+          chosenClassId,
           prev.subjects.length,
         ),
       }),
@@ -1031,6 +1273,7 @@ export default function App(): React.ReactElement {
     setSubjectNameInput('');
     setSubjectCodeInput('');
     setSubjectPeriodsInput('');
+    setSubjectClassIdInput('');
   };
 
   const handleImportSubjects = async (e: React.ChangeEvent<HTMLInputElement>): Promise<void> => {
@@ -1040,26 +1283,39 @@ export default function App(): React.ReactElement {
     const rows = parseSpreadsheetRows(await file.arrayBuffer());
     const added: Subject[] = [];
     const periodMap = new Map<string, number>();
-    const classScopeMap = new Map<string, string>();
+    const classIdMap = new Map<string, string>();
+    let missingClassCount = 0;
+
     rows.forEach((r, idx) => {
       const name = (r.name || r.subject || r.subjectname || r['subject name'] || '').trim();
       if (!name) return;
-      const code = (r.code || name.slice(0, 3)).trim().toUpperCase();
-      const rawPeriods =
-        r.periods || r.periodsperweek || r.periods_per_week || r['max periods'] || r.maxweek || '';
       const rawClass = (r.class || r.classname || r['class name'] || '').trim().toLowerCase();
       const matchedClass = rawClass
         ? draft.classes.find((c) => c.name.trim().toLowerCase() === rawClass)
         : undefined;
+      const resolvedClassId = matchedClass ? matchedClass.id : subjectClassIdInput;
+      if (!resolvedClassId) {
+        missingClassCount += 1;
+        return;
+      }
+      const code = (r.code || name.slice(0, 3)).trim().toUpperCase();
+      const rawPeriods =
+        r.periods || r.periodsperweek || r.periods_per_week || r['max periods'] || r.maxweek || '';
       const id = `sub_${Date.now()}_${idx}`;
       added.push(buildSubjectRecord(id, name, code, draft.subjects));
       periodMap.set(id, clampPeriods(rawPeriods, DEFAULT_SUBJECT_PERIODS));
-      classScopeMap.set(id, matchedClass ? matchedClass.id : subjectClassIdInput);
+      classIdMap.set(id, resolvedClassId);
     });
+
+    if (missingClassCount > 0 && !added.length) {
+      triggerShake('Select a class or include a valid "class" column in the file before importing subjects.');
+      return;
+    }
     if (!added.length) {
       triggerShake('No valid subjects found in file.');
       return;
     }
+
     stageDraft((prev) => {
       let nextAllocs = [...prev.allocations];
       added.forEach((s, idx) => {
@@ -1069,7 +1325,7 @@ export default function App(): React.ReactElement {
           periodMap.get(s.id) ?? DEFAULT_SUBJECT_PERIODS,
           prev.classes,
           prev.teachers,
-          classScopeMap.get(s.id) ?? 'ALL',
+          classIdMap.get(s.id) ?? '',
           prev.subjects.length + idx,
         );
       });
@@ -1083,34 +1339,53 @@ export default function App(): React.ReactElement {
 
   const handleAddPeriod = (e: React.FormEvent): void => {
     e.preventDefault();
+    const teachingCount = draft.config.periods.filter((p) => p.kind === 'teaching').length;
     const fallbackLabel =
-      newPeriodKind === 'break'
-        ? 'Break'
-        : `P${draft.config.periods.filter((p) => p.kind === 'teaching').length + 1}`;
+      newPeriodKind === 'break' ? 'Break' : `P${teachingCount + 1}`;
     const label = newPeriodLabel.trim() || fallbackLabel;
+    const nextIdx = draft.config.periods.length;
+    const startVal = newPeriodStart || '09:00';
+    const gapVal = getDurationMinutes(startVal, newPeriodEnd, periodGapMinutes);
+    const endVal = newPeriodEnd || computeNextEndTime(startVal, gapVal);
     const nextPeriod: PeriodDefinition = {
-      index: draft.config.periods.length,
+      index: nextIdx,
       label,
-      startTime: newPeriodStart || '09:00',
-      endTime: newPeriodEnd || '09:45',
+      startTime: startVal,
+      endTime: endVal,
       kind: newPeriodKind,
     };
+    const periodKey = getPeriodKey(nextPeriod, nextIdx);
+    const chosenUnselectedDays = [...newPeriodUnselectedDays];
+
     stageDraft((prev) => {
       const updated = reindexPeriods([...prev.config.periods, nextPeriod]);
-      return {
-        ...prev,
-        config: { ...prev.config, periods: updated },
-        teachers: prev.teachers.map((t) => ({
-          ...t,
-          availability: resizeAvailability(
-            t.availability,
-            prev.config.workingDays.length,
-            updated.length,
-          ),
-        })),
-      };
+      const currentMap = readDisabledDaysByPeriod(prev);
+      const nextMap: PeriodDisabledMap = { ...currentMap };
+      if (chosenUnselectedDays.length > 0) {
+        nextMap[periodKey] = chosenUnselectedDays;
+      }
+      return writeDisabledDaysByPeriod(
+        {
+          ...prev,
+          config: { ...prev.config, periods: updated },
+          teachers: prev.teachers.map((t) => ({
+            ...t,
+            availability: resizeAvailability(
+              t.availability,
+              prev.config.workingDays.length,
+              updated.length,
+            ),
+          })),
+        },
+        nextMap,
+      );
     }, `Added "${label}" to draft — click Save.`);
+
+    setPeriodGapMinutes(gapVal);
     setNewPeriodLabel('');
+    setNewPeriodStart(endVal);
+    setNewPeriodEnd(computeNextEndTime(endVal, gapVal));
+    setNewPeriodUnselectedDays([]);
   };
 
   const handleRemovePeriod = (indexToRemove: number): void => {
@@ -1127,20 +1402,27 @@ export default function App(): React.ReactElement {
       triggerShake('At least one teaching period must remain when periods are present.');
       return;
     }
+    const targetKey = getPeriodKey(target, indexToRemove);
     stageDraft((prev) => {
       const updated = reindexPeriods(prev.config.periods.filter((_, idx) => idx !== indexToRemove));
-      return {
-        ...prev,
-        config: { ...prev.config, periods: updated },
-        teachers: prev.teachers.map((t) => ({
-          ...t,
-          availability: resizeAvailability(
-            t.availability,
-            prev.config.workingDays.length,
-            updated.length,
-          ),
-        })),
-      };
+      const currentMap = readDisabledDaysByPeriod(prev);
+      const nextMap: PeriodDisabledMap = { ...currentMap };
+      delete nextMap[targetKey];
+      return writeDisabledDaysByPeriod(
+        {
+          ...prev,
+          config: { ...prev.config, periods: updated },
+          teachers: prev.teachers.map((t) => ({
+            ...t,
+            availability: resizeAvailability(
+              t.availability,
+              prev.config.workingDays.length,
+              updated.length,
+            ),
+          })),
+        },
+        nextMap,
+      );
     }, `Removed "${target.label}" in draft — click Save.`);
   };
 
@@ -1173,8 +1455,43 @@ export default function App(): React.ReactElement {
   };
 
   const activeTeacher = useMemo(
-    () => draft.teachers.find((t) => t.id === selectedTeacherId) ?? draft.teachers[0] ?? null,
+    () => draft.teachers.find((t) => t.id === selectedTeacherId) ?? null,
     [draft.teachers, selectedTeacherId],
+  );
+
+  const activeEditClass = useMemo(
+    () => draft.classes.find((c) => c.id === selectedEditClassId) ?? null,
+    [draft.classes, selectedEditClassId],
+  );
+
+  const activeRemoveClass = useMemo(
+    () => draft.classes.find((c) => c.id === selectedRemoveClassId) ?? null,
+    [draft.classes, selectedRemoveClassId],
+  );
+
+  const activeRemoveTeacher = useMemo(
+    () => draft.teachers.find((t) => t.id === selectedRemoveTeacherId) ?? null,
+    [draft.teachers, selectedRemoveTeacherId],
+  );
+
+  const activeEditSubject = useMemo(
+    () => draft.subjects.find((s) => s.id === selectedEditSubjectId) ?? null,
+    [draft.subjects, selectedEditSubjectId],
+  );
+
+  const activeRemoveSubject = useMemo(
+    () => draft.subjects.find((s) => s.id === selectedRemoveSubjectId) ?? null,
+    [draft.subjects, selectedRemoveSubjectId],
+  );
+
+  const savedDisabledDaysByPeriod = useMemo(
+    () => readDisabledDaysByPeriod(institution),
+    [institution],
+  );
+
+  const draftDisabledDaysByPeriod = useMemo(
+    () => readDisabledDaysByPeriod(draft),
+    [draft],
   );
 
   const slotsByDayPeriod = useMemo(() => {
@@ -1186,20 +1503,24 @@ export default function App(): React.ReactElement {
         institution.config.periods,
       );
       if (!day || periodIndex < 0) continue;
+      const periodDef = institution.config.periods[periodIndex];
+      const pKey = periodDef ? getPeriodKey(periodDef, periodIndex) : '';
+      const disabledDays = pKey ? savedDisabledDaysByPeriod[pKey] ?? [] : [];
+      if (disabledDays.includes(day)) continue;
       const key = `${day}:${periodIndex}`;
       const arr = map.get(key) ?? [];
       arr.push(slot);
       map.set(key, arr);
     }
     return map;
-  }, [solver.result, institution.config.workingDays, institution.config.periods]);
+  }, [solver.result, institution.config.workingDays, institution.config.periods, savedDisabledDaysByPeriod]);
 
   const listTabs: { id: ListTab; label: string }[] = [
     { id: 'classes', label: `Classes (${institution.classes.length})` },
     { id: 'teachers', label: `Teachers (${institution.teachers.length})` },
     { id: 'subjects', label: `Subjects (${institution.subjects.length})` },
     { id: 'days', label: `Days (${institution.config.workingDays.length})` },
-    { id: 'periods', label: `Periods (${institution.config.periods.length})` },
+    { id: 'periods', label: `Periods (${teachingPeriodsCount})` },
   ];
 
   const actionTabs: { id: ActionTab; label: string }[] = [
@@ -1392,27 +1713,31 @@ export default function App(): React.ReactElement {
 
           {listTab === 'periods' && (
             <div className="period-list">
-              {institution.config.periods.length === 0 ? (
+              {visibleListPeriods.length === 0 ? (
                 <div style={{ fontSize: 13, color: '#64748b' }}>No periods added yet.</div>
               ) : (
-                institution.config.periods.map((p) => (
-                  <div
-                    key={`${p.index}_${p.label}`}
-                    className={`period-row ${p.kind === 'break' ? 'break-row' : ''}`}
-                  >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                      <strong>{p.label}</strong>
-                      <span
-                        className={p.kind === 'break' ? 'badge-break' : 'badge-teaching'}
-                      >
-                        {p.kind === 'break' ? 'Break' : 'Teaching'}
-                      </span>
+                visibleListPeriods.map(({ period: p, idx }) => {
+                  const pKey = getPeriodKey(p, idx);
+                  const disabledDays = savedDisabledDaysByPeriod[pKey] ?? [];
+                  return (
+                    <div key={`${p.index}_${p.label}`} className="period-row">
+                      <div className="period-row-top">
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                          <strong>{p.label}</strong>
+                          <span className="badge-teaching">Teaching</span>
+                        </div>
+                        <span style={{ fontSize: 13, color: '#334155' }}>
+                          {p.startTime} - {p.endTime}
+                        </span>
+                      </div>
+                      {disabledDays.length > 0 && (
+                        <div style={{ fontSize: 11, color: '#b91c1c', fontWeight: 600 }}>
+                          Unselected / Off on: {disabledDays.join(', ')}
+                        </div>
+                      )}
                     </div>
-                    <span style={{ fontSize: 13, color: '#334155' }}>
-                      {p.startTime} - {p.endTime}
-                    </span>
-                  </div>
-                ))
+                  );
+                })
               )}
             </div>
           )}
@@ -1493,61 +1818,73 @@ export default function App(): React.ReactElement {
           )}
 
           {actionTab === 'classes' && actionMode === 'edit' && (
-            <div className="card-grid">
-              {draft.classes.length === 0 ? (
-                <div style={{ fontSize: 13, color: '#64748b' }}>No classes to edit.</div>
-              ) : (
-                draft.classes.map((c) => (
-                  <div key={c.id} className="item-card">
-                    <input
-                      type="text"
-                      value={c.name}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        stageDraft((prev) => ({
-                          ...prev,
-                          classes: prev.classes.map((item) =>
-                            item.id === c.id ? { ...item, name: val } : item,
-                          ),
-                        }));
-                      }}
-                      className="field-input"
-                      style={{ width: '100%' }}
-                    />
-                  </div>
-                ))
+            <div className="action-form">
+              <select
+                value={selectedEditClassId}
+                onChange={(e) => setSelectedEditClassId(e.target.value)}
+                className="field-select"
+              >
+                <option value="">Select class to edit</option>
+                {draft.classes.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+              {activeEditClass && (
+                <input
+                  type="text"
+                  value={activeEditClass.name}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    stageDraft((prev) => ({
+                      ...prev,
+                      classes: prev.classes.map((item) =>
+                        item.id === activeEditClass.id ? { ...item, name: val } : item,
+                      ),
+                    }));
+                  }}
+                  className="field-input"
+                />
               )}
             </div>
           )}
 
           {actionTab === 'classes' && actionMode === 'remove' && (
-            <div className="card-grid">
-              {draft.classes.length === 0 ? (
-                <div style={{ fontSize: 13, color: '#64748b' }}>No classes to remove.</div>
-              ) : (
-                draft.classes.map((c) => (
-                  <div key={c.id} className="item-card">
-                    <strong>{c.name}</strong>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        stageDraft(
-                          (prev) => ({
-                            ...prev,
-                            classes: prev.classes.filter((item) => item.id !== c.id),
-                            allocations: prev.allocations.filter(
-                              (a) => !a.target.classIds.includes(c.id),
-                            ),
-                          }),
-                          `Removed "${c.name}" from draft — click Save.`,
-                        )
-                      }
-                      className="btn-remove-item"
-                    >
-                      Remove
-                    </button>
-                  </div>
-                ))
+            <div className="action-form">
+              <select
+                value={selectedRemoveClassId}
+                onChange={(e) => setSelectedRemoveClassId(e.target.value)}
+                className="field-select"
+              >
+                <option value="">Select class to remove</option>
+                {draft.classes.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+              {activeRemoveClass && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = activeRemoveClass;
+                    stageDraft(
+                      (prev) => ({
+                        ...prev,
+                        classes: prev.classes.filter((item) => item.id !== target.id),
+                        allocations: prev.allocations.filter(
+                          (a) => !a.target.classIds.includes(target.id),
+                        ),
+                      }),
+                      `Removed "${target.name}" from draft — click Save.`,
+                    );
+                    setSelectedRemoveClassId('');
+                  }}
+                  className="btn-remove-item"
+                >
+                  Remove
+                </button>
               )}
             </div>
           )}
@@ -1585,93 +1922,91 @@ export default function App(): React.ReactElement {
           )}
 
           {actionTab === 'teachers' && actionMode === 'edit' && (
-            <div>
-              {draft.teachers.length === 0 ? (
-                <div style={{ fontSize: 13, color: '#64748b' }}>No teachers to edit.</div>
-              ) : (
+            <div className="action-form">
+              <select
+                value={selectedTeacherId}
+                onChange={(e) => setSelectedTeacherId(e.target.value)}
+                className="field-select"
+              >
+                <option value="">Select teacher to edit</option>
+                {draft.teachers.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.name} ({t.code})
+                  </option>
+                ))}
+              </select>
+              {activeTeacher && (
                 <>
-                  <div className="mode-bar">
-                    <select
-                      value={activeTeacher?.id ?? ''}
-                      onChange={(e) => setSelectedTeacherId(e.target.value)}
-                      className="field-select"
-                    >
-                      {draft.teachers.map((t) => (
-                        <option key={t.id} value={t.id}>
-                          {t.name} ({t.code})
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  {activeTeacher && (
-                    <div className="action-form">
-                      <input
-                        type="text"
-                        value={activeTeacher.name}
-                        onChange={(e) => {
-                          const val = e.target.value;
-                          stageDraft((prev) => ({
-                            ...prev,
-                            teachers: prev.teachers.map((t) =>
-                              t.id === activeTeacher.id ? { ...t, name: val } : t,
-                            ),
-                          }));
-                        }}
-                        className="field-input"
-                      />
-                      <input
-                        type="text"
-                        value={activeTeacher.code}
-                        onChange={(e) => {
-                          const val = e.target.value.toUpperCase();
-                          stageDraft((prev) => ({
-                            ...prev,
-                            teachers: prev.teachers.map((t) =>
-                              t.id === activeTeacher.id ? { ...t, code: val } : t,
-                            ),
-                          }));
-                        }}
-                        className="field-input"
-                        style={{ width: 90 }}
-                      />
-                    </div>
-                  )}
+                  <input
+                    type="text"
+                    value={activeTeacher.name}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      stageDraft((prev) => ({
+                        ...prev,
+                        teachers: prev.teachers.map((t) =>
+                          t.id === activeTeacher.id ? { ...t, name: val } : t,
+                        ),
+                      }));
+                    }}
+                    className="field-input"
+                  />
+                  <input
+                    type="text"
+                    value={activeTeacher.code}
+                    onChange={(e) => {
+                      const val = e.target.value.toUpperCase();
+                      stageDraft((prev) => ({
+                        ...prev,
+                        teachers: prev.teachers.map((t) =>
+                          t.id === activeTeacher.id ? { ...t, code: val } : t,
+                        ),
+                      }));
+                    }}
+                    className="field-input"
+                    style={{ width: 90 }}
+                  />
                 </>
               )}
             </div>
           )}
 
           {actionTab === 'teachers' && actionMode === 'remove' && (
-            <div className="card-grid">
-              {draft.teachers.length === 0 ? (
-                <div style={{ fontSize: 13, color: '#64748b' }}>No teachers to remove.</div>
-              ) : (
-                draft.teachers.map((t) => (
-                  <div key={t.id} className="item-card">
-                    <strong>
-                      {t.name} ({t.code})
-                    </strong>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        stageDraft(
-                          (prev) => ({
-                            ...prev,
-                            teachers: prev.teachers.filter((item) => item.id !== t.id),
-                            allocations: prev.allocations.map((a) => ({
-                              ...a,
-                              teacherIds: a.teacherIds.filter((tid) => tid !== t.id),
-                            })),
-                          }),
-                          `Removed "${t.name}" from draft — click Save.`,
-                        )
-                      }
-                      className="btn-remove-item"
-                    >
-                      Remove
-                    </button>
-                  </div>
-                ))
+            <div className="action-form">
+              <select
+                value={selectedRemoveTeacherId}
+                onChange={(e) => setSelectedRemoveTeacherId(e.target.value)}
+                className="field-select"
+              >
+                <option value="">Select teacher to remove</option>
+                {draft.teachers.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.name} ({t.code})
+                  </option>
+                ))}
+              </select>
+              {activeRemoveTeacher && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = activeRemoveTeacher;
+                    stageDraft(
+                      (prev) => ({
+                        ...prev,
+                        teachers: prev.teachers.filter((item) => item.id !== target.id),
+                        allocations: prev.allocations.map((a) => ({
+                          ...a,
+                          teacherIds: a.teacherIds.filter((tid) => tid !== target.id),
+                        })),
+                      }),
+                      `Removed "${target.name}" from draft — click Save.`,
+                    );
+                    setSelectedRemoveTeacherId('');
+                  }}
+                  className="btn-remove-item"
+                >
+                  Remove
+                </button>
               )}
             </div>
           )}
@@ -1704,13 +2039,14 @@ export default function App(): React.ReactElement {
                 style={{ width: 110 }}
               />
               <select
+                required
                 value={subjectClassIdInput}
                 onChange={(e) => setSubjectClassIdInput(e.target.value)}
-                aria-label="Select class for subject"
+                aria-label="Select class for subject (required)"
                 className="field-select"
-                style={{ minWidth: 140 }}
+                style={{ minWidth: 165 }}
               >
-                <option value="ALL">All classes</option>
+                <option value="">Select class (required)</option>
                 {draft.classes.map((c) => (
                   <option key={c.id} value={c.id}>
                     {c.name}
@@ -1733,107 +2069,114 @@ export default function App(): React.ReactElement {
           )}
 
           {actionTab === 'subjects' && actionMode === 'edit' && (
-            <div className="card-grid">
-              {draft.subjects.length === 0 ? (
-                <div style={{ fontSize: 13, color: '#64748b' }}>No subjects to edit.</div>
-              ) : (
-                draft.subjects.map((s) => (
-                  <div
-                    key={s.id}
-                    className="item-card"
-                    style={{ flexDirection: 'column', alignItems: 'stretch' }}
-                  >
-                    <input
-                      type="text"
-                      value={s.name}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        stageDraft((prev) => ({
-                          ...prev,
-                          subjects: prev.subjects.map((item) =>
-                            item.id === s.id ? { ...item, name: val } : item,
-                          ),
-                        }));
-                      }}
-                      className="field-input"
-                    />
-                    <div className="tab-row">
-                      <input
-                        type="text"
-                        value={s.code}
-                        onChange={(e) => {
-                          const val = e.target.value.toUpperCase();
-                          stageDraft((prev) => ({
-                            ...prev,
-                            subjects: prev.subjects.map((item) =>
-                              item.id === s.id ? { ...item, code: val } : item,
-                            ),
-                          }));
-                        }}
-                        className="field-input"
-                        style={{ width: 80 }}
-                      />
-                      <input
-                        type="number"
-                        min={1}
-                        max={40}
-                        value={getSubjectPeriodsPerWeek(draft, s.id)}
-                        onChange={(e) => {
-                          const pVal = clampPeriods(e.target.value, DEFAULT_SUBJECT_PERIODS);
-                          stageDraft((prev) => ({
-                            ...prev,
-                            allocations: upsertSubjectAllocation(
-                              prev.allocations,
-                              s.id,
-                              pVal,
-                              prev.classes,
-                              prev.teachers,
-                              'ALL',
-                            ),
-                          }));
-                        }}
-                        className="field-input"
-                        style={{ width: 80 }}
-                      />
-                    </div>
-                  </div>
-                ))
+            <div className="action-form">
+              <select
+                value={selectedEditSubjectId}
+                onChange={(e) => setSelectedEditSubjectId(e.target.value)}
+                className="field-select"
+              >
+                <option value="">Select subject to edit</option>
+                {draft.subjects.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name} ({s.code})
+                  </option>
+                ))}
+              </select>
+              {activeEditSubject && (
+                <>
+                  <input
+                    type="text"
+                    value={activeEditSubject.name}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      stageDraft((prev) => ({
+                        ...prev,
+                        subjects: prev.subjects.map((item) =>
+                          item.id === activeEditSubject.id ? { ...item, name: val } : item,
+                        ),
+                      }));
+                    }}
+                    className="field-input"
+                  />
+                  <input
+                    type="text"
+                    value={activeEditSubject.code}
+                    onChange={(e) => {
+                      const val = e.target.value.toUpperCase();
+                      stageDraft((prev) => ({
+                        ...prev,
+                        subjects: prev.subjects.map((item) =>
+                          item.id === activeEditSubject.id ? { ...item, code: val } : item,
+                        ),
+                      }));
+                    }}
+                    className="field-input"
+                    style={{ width: 80 }}
+                  />
+                  <input
+                    type="number"
+                    min={1}
+                    max={40}
+                    value={getSubjectPeriodsPerWeek(draft, activeEditSubject.id)}
+                    onChange={(e) => {
+                      const pVal = clampPeriods(e.target.value, DEFAULT_SUBJECT_PERIODS);
+                      stageDraft((prev) => ({
+                        ...prev,
+                        allocations: upsertSubjectAllocation(
+                          prev.allocations,
+                          activeEditSubject.id,
+                          pVal,
+                          prev.classes,
+                          prev.teachers,
+                          '',
+                        ),
+                      }));
+                    }}
+                    className="field-input"
+                    style={{ width: 80 }}
+                  />
+                </>
               )}
             </div>
           )}
 
           {actionTab === 'subjects' && actionMode === 'remove' && (
-            <div className="card-grid">
-              {draft.subjects.length === 0 ? (
-                <div style={{ fontSize: 13, color: '#64748b' }}>No subjects to remove.</div>
-              ) : (
-                draft.subjects.map((s) => (
-                  <div key={s.id} className="item-card">
-                    <strong>
-                      {s.name} ({s.code})
-                    </strong>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        stageDraft(
-                          (prev) => ({
-                            ...prev,
-                            subjects: prev.subjects.filter((item) => item.id !== s.id),
-                            allocations: prev.allocations.filter((a) => a.subjectId !== s.id),
-                            teachers: prev.teachers.map((t) => ({
-                              ...t,
-                              subjectIds: t.subjectIds.filter((sid) => sid !== s.id),
-                            })),
-                          }),
-                          `Removed "${s.name}" from draft — click Save.`,
-                        )
-                      }
-                      className="btn-remove-item"
-                    >
-                      Remove
-                    </button>
-                  </div>
-                ))
+            <div className="action-form">
+              <select
+                value={selectedRemoveSubjectId}
+                onChange={(e) => setSelectedRemoveSubjectId(e.target.value)}
+                className="field-select"
+              >
+                <option value="">Select subject to remove</option>
+                {draft.subjects.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name} ({s.code})
+                  </option>
+                ))}
+              </select>
+              {activeRemoveSubject && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = activeRemoveSubject;
+                    stageDraft(
+                      (prev) => ({
+                        ...prev,
+                        subjects: prev.subjects.filter((item) => item.id !== target.id),
+                        allocations: prev.allocations.filter((a) => a.subjectId !== target.id),
+                        teachers: prev.teachers.map((t) => ({
+                          ...t,
+                          subjectIds: t.subjectIds.filter((sid) => sid !== target.id),
+                        })),
+                      }),
+                      `Removed "${target.name}" from draft — click Save.`,
+                    );
+                    setSelectedRemoveSubjectId('');
+                  }}
+                  className="btn-remove-item"
+                >
+                  Remove
+                </button>
               )}
             </div>
           )}
@@ -1875,115 +2218,74 @@ export default function App(): React.ReactElement {
                   placeholder={newPeriodKind === 'break' ? 'Break label' : 'Period label'}
                   className="field-input"
                 />
-                <input
-                  type="time"
-                  value={newPeriodStart}
-                  onChange={(e) => setNewPeriodStart(e.target.value)}
-                  className="field-input"
-                />
-                <input
-                  type="time"
-                  value={newPeriodEnd}
-                  onChange={(e) => setNewPeriodEnd(e.target.value)}
-                  className="field-input"
-                />
+                <div className="time-control-group">
+                  <input
+                    type="time"
+                    value={newPeriodStart}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setNewPeriodStart(val);
+                      if (val) {
+                        setNewPeriodEnd(computeNextEndTime(val, periodGapMinutes));
+                      }
+                    }}
+                    className="field-input"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setNewPeriodStart('')}
+                    className="btn-clear-time"
+                    title="Clear start time"
+                  >
+                    Clear
+                  </button>
+                </div>
+                <div className="time-control-group">
+                  <input
+                    type="time"
+                    value={newPeriodEnd}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setNewPeriodEnd(val);
+                      if (newPeriodStart && val) {
+                        setPeriodGapMinutes(getDurationMinutes(newPeriodStart, val, periodGapMinutes));
+                      }
+                    }}
+                    className="field-input"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setNewPeriodEnd('')}
+                    className="btn-clear-time"
+                    title="Clear end time"
+                  >
+                    Clear
+                  </button>
+                </div>
                 <button type="submit" className="btn-mode active-add">
                   Add Period
                 </button>
               </form>
 
-              <div className="period-list">
-                {draft.config.periods.length === 0 ? (
-                  <div style={{ fontSize: 13, color: '#64748b' }}>No periods added yet.</div>
-                ) : (
-                  draft.config.periods.map((p, idx) => (
-                    <div
-                      key={`${idx}_${p.label}`}
-                      className={`period-row ${p.kind === 'break' ? 'break-row' : ''}`}
-                    >
-                      <div className="tab-row">
-                        <input
-                          type="text"
-                          value={p.label}
-                          onChange={(e) => {
-                            const val = e.target.value;
-                            stageDraft((prev) => ({
-                              ...prev,
-                              config: {
-                                ...prev.config,
-                                periods: prev.config.periods.map((item, i) =>
-                                  i === idx ? { ...item, label: val } : item,
-                                ),
-                              },
-                            }));
-                          }}
-                          className="field-input"
-                          style={{ width: 130 }}
-                        />
-                        <select
-                          value={p.kind}
-                          onChange={(e) => {
-                            const kindVal = e.target.value as PeriodKind;
-                            stageDraft((prev) => ({
-                              ...prev,
-                              config: {
-                                ...prev.config,
-                                periods: prev.config.periods.map((item, i) =>
-                                  i === idx ? { ...item, kind: kindVal } : item,
-                                ),
-                              },
-                            }));
-                          }}
-                          className="field-select"
-                        >
-                          <option value="teaching">Teaching</option>
-                          <option value="break">Break</option>
-                        </select>
-                        <input
-                          type="time"
-                          value={p.startTime}
-                          onChange={(e) => {
-                            const val = e.target.value;
-                            stageDraft((prev) => ({
-                              ...prev,
-                              config: {
-                                ...prev.config,
-                                periods: prev.config.periods.map((item, i) =>
-                                  i === idx ? { ...item, startTime: val } : item,
-                                ),
-                              },
-                            }));
-                          }}
-                          className="field-input"
-                        />
-                        <input
-                          type="time"
-                          value={p.endTime}
-                          onChange={(e) => {
-                            const val = e.target.value;
-                            stageDraft((prev) => ({
-                              ...prev,
-                              config: {
-                                ...prev.config,
-                                periods: prev.config.periods.map((item, i) =>
-                                  i === idx ? { ...item, endTime: val } : item,
-                                ),
-                              },
-                            }));
-                          }}
-                          className="field-input"
-                        />
-                      </div>
+              <div className="period-day-unselect-box">
+                <span className="period-day-unselect-title">
+                  Unselect specific days for new period (click a day to disable/skip that period on that day):
+                </span>
+                <div className="period-day-chips">
+                  {draft.config.workingDays.map((d) => {
+                    const unselected = newPeriodUnselectedDays.includes(d);
+                    return (
                       <button
+                        key={d}
                         type="button"
-                        onClick={() => handleRemovePeriod(idx)}
-                        className="btn-remove-item"
+                        onClick={() => toggleNewPeriodDay(d)}
+                        className={`period-day-chip ${unselected ? 'unselected' : ''}`}
                       >
-                        Remove
+                        {unselected ? `✕ ${d}` : d}
                       </button>
-                    </div>
-                  ))
-                )}
+                    );
+                  })}
+                </div>
               </div>
             </div>
           )}
@@ -2022,94 +2324,142 @@ export default function App(): React.ReactElement {
               {draft.teachers.length === 0 ? (
                 <div style={{ fontSize: 13, color: '#64748b' }}>No teachers added yet.</div>
               ) : (
-                draft.teachers.map((t) => (
-                  <div key={t.id} className="adv-card">
-                    <strong>
-                      {t.name} ({t.code})
-                    </strong>
-                    <label
-                      style={{
-                        fontSize: 12,
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        alignItems: 'center',
-                      }}
-                    >
-                      <span>Max / Day</span>
-                      <input
-                        type="number"
-                        min={0}
-                        max={20}
-                        value={t.maxPeriodsPerDay}
-                        onChange={(e) => {
-                          const val = clampLimit(e.target.value, 0, 20, 6);
-                          stageDraft((prev) => ({
-                            ...prev,
-                            teachers: prev.teachers.map((item) =>
-                              item.id === t.id ? { ...item, maxPeriodsPerDay: val } : item,
-                            ),
-                          }));
+                draft.teachers.map((t) => {
+                  const pCount = draft.config.periods.length;
+                  const dCount = draft.config.workingDays.length;
+                  return (
+                    <div key={t.id} className="adv-card">
+                      <strong>
+                        {t.name} ({t.code})
+                      </strong>
+                      <label
+                        style={{
+                          fontSize: 12,
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
                         }}
-                        className="field-input"
-                        style={{ width: 72 }}
-                      />
-                    </label>
-                    <label
-                      style={{
-                        fontSize: 12,
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        alignItems: 'center',
-                      }}
-                    >
-                      <span>Max / Week</span>
-                      <input
-                        type="number"
-                        min={0}
-                        max={80}
-                        value={t.maxPeriodsPerWeek}
-                        onChange={(e) => {
-                          const val = clampLimit(e.target.value, 0, 80, 30);
-                          stageDraft((prev) => ({
-                            ...prev,
-                            teachers: prev.teachers.map((item) =>
-                              item.id === t.id ? { ...item, maxPeriodsPerWeek: val } : item,
-                            ),
-                          }));
+                      >
+                        <span>Max / Day</span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={20}
+                          value={t.maxPeriodsPerDay}
+                          onChange={(e) => {
+                            const val = clampLimit(e.target.value, 0, 20, 6);
+                            stageDraft((prev) => ({
+                              ...prev,
+                              teachers: prev.teachers.map((item) =>
+                                item.id === t.id ? { ...item, maxPeriodsPerDay: val } : item,
+                              ),
+                            }));
+                          }}
+                          className="field-input"
+                          style={{ width: 72 }}
+                        />
+                      </label>
+                      <label
+                        style={{
+                          fontSize: 12,
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
                         }}
-                        className="field-input"
-                        style={{ width: 72 }}
-                      />
-                    </label>
-                    <label
-                      style={{
-                        fontSize: 12,
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        alignItems: 'center',
-                      }}
-                    >
-                      <span>Max Consecutive</span>
-                      <input
-                        type="number"
-                        min={1}
-                        max={10}
-                        value={t.maxConsecutivePeriods}
-                        onChange={(e) => {
-                          const val = clampLimit(e.target.value, 1, 10, 3);
-                          stageDraft((prev) => ({
-                            ...prev,
-                            teachers: prev.teachers.map((item) =>
-                              item.id === t.id ? { ...item, maxConsecutivePeriods: val } : item,
-                            ),
-                          }));
+                      >
+                        <span>Max / Week</span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={80}
+                          value={t.maxPeriodsPerWeek}
+                          onChange={(e) => {
+                            const val = clampLimit(e.target.value, 0, 80, 30);
+                            stageDraft((prev) => ({
+                              ...prev,
+                              teachers: prev.teachers.map((item) =>
+                                item.id === t.id ? { ...item, maxPeriodsPerWeek: val } : item,
+                              ),
+                            }));
+                          }}
+                          className="field-input"
+                          style={{ width: 72 }}
+                        />
+                      </label>
+                      <label
+                        style={{
+                          fontSize: 12,
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
                         }}
-                        className="field-input"
-                        style={{ width: 72 }}
-                      />
-                    </label>
-                  </div>
-                ))
+                      >
+                        <span>Max Continuous</span>
+                        <input
+                          type="number"
+                          min={1}
+                          max={10}
+                          value={t.maxConsecutivePeriods}
+                          onChange={(e) => {
+                            const val = clampLimit(e.target.value, 1, 10, DEFAULT_MAX_CONSECUTIVE);
+                            stageDraft((prev) => ({
+                              ...prev,
+                              teachers: prev.teachers.map((item) =>
+                                item.id === t.id ? { ...item, maxConsecutivePeriods: val } : item,
+                              ),
+                            }));
+                          }}
+                          className="field-input"
+                          style={{ width: 72 }}
+                        />
+                      </label>
+
+                      <div className="period-day-unselect-box">
+                        <span className="period-day-unselect-title">
+                          Off / Unselected Days (for part-time teachers):
+                        </span>
+                        <div className="period-day-chips">
+                          {draft.config.workingDays.map((day, dIdx) => {
+                            const off = isTeacherDayDisabled(t, dIdx, pCount);
+                            return (
+                              <button
+                                key={day}
+                                type="button"
+                                onClick={() => toggleTeacherDayOff(t.id, dIdx)}
+                                className={`period-day-chip ${off ? 'unselected' : ''}`}
+                              >
+                                {off ? `✕ ${day}` : day}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      {pCount > 0 && (
+                        <div className="period-day-unselect-box">
+                          <span className="period-day-unselect-title">
+                            Off / Unselected Periods:
+                          </span>
+                          <div className="period-day-chips">
+                            {draft.config.periods.map((per, pIdx) => {
+                              const off = isTeacherPeriodDisabled(t, pIdx, dCount);
+                              return (
+                                <button
+                                  key={`${pIdx}_${per.label}`}
+                                  type="button"
+                                  onClick={() => toggleTeacherPeriodOff(t.id, pIdx)}
+                                  className={`period-day-chip ${off ? 'unselected' : ''}`}
+                                >
+                                  {off ? `✕ ${per.label}` : per.label}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
               )}
             </div>
           )}
@@ -2180,36 +2530,50 @@ export default function App(): React.ReactElement {
                     </tr>
                   </thead>
                   <tbody>
-                    {institution.config.periods.map((period, pIdx) => (
-                      <tr key={`${pIdx}_${period.label}`}>
-                        <td>
-                          <strong>{period.label}</strong>
-                          <div style={{ fontSize: 11, color: '#64748b' }}>
-                            {period.startTime}-{period.endTime}
-                          </div>
-                        </td>
-                        {institution.config.workingDays.map((day) => {
-                          if (period.kind === 'break') {
-                            return <td key={day}>{period.label}</td>;
-                          }
-                          const cellSlots = slotsByDayPeriod.get(`${day}:${pIdx}`) ?? [];
-                          return (
-                            <td key={day}>
-                              {cellSlots.map((slot) => {
-                                const sub = institution.subjects.find(
-                                  (s) => s.id === slot.subjectId,
-                                );
-                                return (
-                                  <div key={slot.id} style={{ marginBottom: 2 }}>
-                                    {sub?.code ?? slot.subjectId}
-                                  </div>
-                                );
-                              })}
-                            </td>
-                          );
-                        })}
-                      </tr>
-                    ))}
+                    {institution.config.periods.map((period, pIdx) => {
+                      const pKey = getPeriodKey(period, pIdx);
+                      const disabledDays = savedDisabledDaysByPeriod[pKey] ?? [];
+                      return (
+                        <tr key={`${pIdx}_${period.label}`}>
+                          <td>
+                            <strong>{period.label}</strong>
+                            <div style={{ fontSize: 11, color: '#64748b' }}>
+                              {period.startTime}-{period.endTime}
+                            </div>
+                          </td>
+                          {institution.config.workingDays.map((day) => {
+                            if (disabledDays.includes(day)) {
+                              return (
+                                <td
+                                  key={day}
+                                  style={{ background: '#fef2f2', color: '#991b1b', fontWeight: 600 }}
+                                >
+                                  —
+                                </td>
+                              );
+                            }
+                            if (period.kind === 'break') {
+                              return <td key={day}>{period.label}</td>;
+                            }
+                            const cellSlots = slotsByDayPeriod.get(`${day}:${pIdx}`) ?? [];
+                            return (
+                              <td key={day}>
+                                {cellSlots.map((slot) => {
+                                  const sub = institution.subjects.find(
+                                    (s) => s.id === slot.subjectId,
+                                  );
+                                  return (
+                                    <div key={slot.id} style={{ marginBottom: 2 }}>
+                                      {sub?.code ?? slot.subjectId}
+                                    </div>
+                                  );
+                                })}
+                              </td>
+                            );
+                          })}
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
