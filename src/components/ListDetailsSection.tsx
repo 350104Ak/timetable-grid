@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import type { Institution, PeriodDefinition } from '../types/timetable';
 
 type WorkingDay = Institution['config']['workingDays'][number];
@@ -20,6 +20,7 @@ interface ListDetailsSectionProps {
   onSelectTab: (tab: ListTab) => void;
   getPeriodKey: (period: PeriodDefinition, idx: number) => string;
   getDisabledDaysForPeriod: (periodKey: string) => WorkingDay[];
+  getDisabledClassesForPeriod: (periodKey: string) => string[];
   getSubjectPeriodsPerWeek: (subjectId: string) => number;
   getSubjectClassNames: (subjectId: string) => string;
 }
@@ -30,9 +31,12 @@ export default function ListDetailsSection({
   onSelectTab,
   getPeriodKey,
   getDisabledDaysForPeriod,
+  getDisabledClassesForPeriod,
   getSubjectPeriodsPerWeek,
   getSubjectClassNames,
 }: ListDetailsSectionProps): React.ReactElement {
+  const [selectedClassFilter, setSelectedClassFilter] = useState<string>('ALL');
+
   const teachingPeriodsCount = useMemo(
     () => institution.config.periods.filter((p) => p.kind === 'teaching').length,
     [institution.config.periods],
@@ -157,18 +161,54 @@ export default function ListDetailsSection({
 
       {activeTab === 'periods' && (
         <div className="period-list">
+          {institution.classes.length > 0 && (
+            <div className="action-form" style={{ marginBottom: 6 }}>
+              <select
+                value={selectedClassFilter}
+                onChange={(e) => setSelectedClassFilter(e.target.value)}
+                aria-label="Filter periods by class"
+                className="field-select"
+              >
+                <option value="ALL">All Classes</option>
+                {institution.classes.map((cls) => (
+                  <option key={cls.id} value={cls.id}>
+                    {cls.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
           {visibleListPeriods.length === 0 ? (
             <div style={{ fontSize: 13, color: '#64748b' }}>No periods added yet.</div>
           ) : (
             visibleListPeriods.map(({ period: p, idx }) => {
               const pKey = getPeriodKey(p, idx);
               const disabledDays = getDisabledDaysForPeriod(pKey);
+              const disabledClassIds = getDisabledClassesForPeriod(pKey);
+              const isClassOff =
+                selectedClassFilter !== 'ALL' && disabledClassIds.includes(selectedClassFilter);
+              const excludedClassNames = disabledClassIds
+                .map((cid) => institution.classes.find((c) => c.id === cid)?.name)
+                .filter((n): n is string => Boolean(n));
+
               return (
                 <div key={`${p.index}_${p.label}`} className="period-row">
                   <div className="period-row-top">
                     <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                       <strong>{p.label}</strong>
                       <span className="badge-teaching">Teaching</span>
+                      {selectedClassFilter !== 'ALL' && (
+                        <span
+                          style={{
+                            fontSize: 11,
+                            fontWeight: 700,
+                            color: isClassOff ? '#b91c1c' : '#15803d',
+                          }}
+                        >
+                          {isClassOff ? 'Blank / No Period for Class' : 'Active for Class'}
+                        </span>
+                      )}
                     </div>
                     <span style={{ fontSize: 13, color: '#334155' }}>
                       {p.startTime} - {p.endTime}
@@ -177,6 +217,11 @@ export default function ListDetailsSection({
                   {disabledDays.length > 0 && (
                     <div style={{ fontSize: 11, color: '#b91c1c', fontWeight: 600 }}>
                       Unselected / Off on: {disabledDays.join(', ')}
+                    </div>
+                  )}
+                  {selectedClassFilter === 'ALL' && excludedClassNames.length > 0 && (
+                    <div style={{ fontSize: 11, color: '#475569', fontWeight: 600 }}>
+                      Disabled / Blank for: {excludedClassNames.join(', ')}
                     </div>
                   )}
                 </div>
