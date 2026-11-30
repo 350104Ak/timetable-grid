@@ -64,20 +64,21 @@ const LAYOUT_STYLES = `
     padding: 24px 20px 56px;
     font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
     color: #0f172a;
-    background: #f8fafc;
+    background: linear-gradient(180deg, #f8fafc 0%, #f1f5f9 100%);
+    min-height: 100vh;
   }
   .planner-section {
     background: #ffffff;
     border: 1px solid #cbd5e1;
-    border-radius: 10px;
+    border-radius: 12px;
     padding: 18px 20px;
     margin-bottom: 20px;
-    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05);
-    transition: border-color 0.2s ease, box-shadow 0.2s ease, transform 0.2s ease;
+    box-shadow: 0 2px 6px rgba(15, 23, 42, 0.04);
+    transition: border-color 0.2s ease, box-shadow 0.2s ease;
   }
   .planner-section:hover {
     border-color: #94a3b8;
-    box-shadow: 0 6px 18px rgba(15, 23, 42, 0.06);
+    box-shadow: 0 8px 20px rgba(15, 23, 42, 0.06);
   }
   .section-header-bar {
     display: flex;
@@ -95,6 +96,7 @@ const LAYOUT_STYLES = `
     font-weight: 700;
     line-height: 1.3;
     color: #0f172a;
+    letter-spacing: -0.01em;
   }
   .sub-heading {
     margin: 14px 0 8px;
@@ -113,7 +115,7 @@ const LAYOUT_STYLES = `
     padding: 6px 12px;
     font-size: 13px;
     font-weight: 600;
-    border-radius: 6px;
+    border-radius: 7px;
     border: 1px solid #94a3b8;
     background: #ffffff;
     color: #0f172a;
@@ -123,6 +125,7 @@ const LAYOUT_STYLES = `
   .btn-tab:hover {
     background: #f1f5f9;
     border-color: #64748b;
+    color: #0f172a;
     transform: translateY(-1px);
   }
   .btn-tab:active {
@@ -132,7 +135,11 @@ const LAYOUT_STYLES = `
     background: #0f172a;
     color: #ffffff;
     border-color: #0f172a;
-    box-shadow: 0 2px 6px rgba(15, 23, 42, 0.18);
+    box-shadow: 0 2px 6px rgba(15, 23, 42, 0.2);
+  }
+  .btn-tab.active:hover {
+    background: #1e293b;
+    color: #ffffff;
   }
   .mode-bar {
     display: flex;
@@ -157,6 +164,7 @@ const LAYOUT_STYLES = `
   .btn-mode:hover {
     transform: translateY(-1px);
     box-shadow: 0 2px 6px rgba(15, 23, 42, 0.08);
+    color: #0f172a;
   }
   .btn-mode:active {
     transform: scale(0.97);
@@ -169,6 +177,7 @@ const LAYOUT_STYLES = `
   .btn-mode.active-add:hover {
     background: #047857;
     border-color: #047857;
+    color: #ffffff;
   }
   .btn-mode.active-remove {
     background: #dc2626;
@@ -307,6 +316,58 @@ const LAYOUT_STYLES = `
     background: #f8fafc;
     color: #64748b;
   }
+  .periods-list {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .period-row-card {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 10px 14px;
+    border-radius: 9px;
+    border: 1px solid #cbd5e1;
+    background: #f8fafc;
+    transition: all 0.16s ease;
+    animation: smoothReveal 0.2s ease-out forwards;
+  }
+  .period-row-card:hover {
+    background: #ffffff;
+    border-color: #94a3b8;
+    box-shadow: 0 3px 10px rgba(15, 23, 42, 0.05);
+  }
+  .period-row-card.is-break {
+    background: #fffbeb;
+    border-color: #fcd34d;
+  }
+  .period-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 3px 9px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 700;
+  }
+  .badge-teaching {
+    background: #e0e7ff;
+    color: #3730a3;
+  }
+  .badge-break {
+    background: #fef3c7;
+    color: #92400e;
+  }
+  .time-input {
+    padding: 5px 8px;
+    border: 1px solid #94a3b8;
+    border-radius: 6px;
+    font-size: 12px;
+    font-weight: 600;
+    color: #0f172a;
+    background: #ffffff;
+  }
   .btn-remove-item {
     padding: 5px 10px;
     font-size: 12px;
@@ -347,16 +408,24 @@ const LAYOUT_STYLES = `
   }
 `;
 
+function reindexPeriods(list: PeriodDefinition[]): PeriodDefinition[] {
+  return list.map((p, idx) => ({
+    ...p,
+    index: idx,
+  }));
+}
+
 function defaultPeriods(): PeriodDefinition[] {
-  return [
+  return reindexPeriods([
     { index: 0, label: 'P1', startTime: '09:00', endTime: '09:45', kind: 'teaching' },
     { index: 1, label: 'P2', startTime: '09:45', endTime: '10:30', kind: 'teaching' },
     { index: 2, label: 'P3', startTime: '10:30', endTime: '11:15', kind: 'teaching' },
     { index: 3, label: 'P4', startTime: '11:15', endTime: '12:00', kind: 'teaching' },
-    { index: 4, label: 'P5', startTime: '12:00', endTime: '12:45', kind: 'teaching' },
-    { index: 5, label: 'P6', startTime: '13:30', endTime: '14:15', kind: 'teaching' },
-    { index: 6, label: 'P7', startTime: '14:15', endTime: '15:00', kind: 'teaching' },
-  ];
+    { index: 4, label: 'Break', startTime: '12:00', endTime: '12:30', kind: 'break' },
+    { index: 5, label: 'P5', startTime: '12:30', endTime: '13:15', kind: 'teaching' },
+    { index: 6, label: 'P6', startTime: '13:15', endTime: '14:00', kind: 'teaching' },
+    { index: 7, label: 'P7', startTime: '14:00', endTime: '14:45', kind: 'teaching' },
+  ]);
 }
 
 function createBlankInstitution(): Institution {
@@ -532,7 +601,6 @@ export default function App() {
   const [notice, setNotice] = useState<string>('');
   const [confirmResetOpen, setConfirmResetOpen] = useState<boolean>(false);
 
-  // Professional empty-generate validation state
   const [generateWarning, setGenerateWarning] = useState<{
     title: string;
     missing: string[];
@@ -543,8 +611,8 @@ export default function App() {
   const [actionsDraft, setActionsDraft] = useState<Institution>(() => cloneInstitution(institution));
   const [hasUnsavedActions, setHasUnsavedActions] = useState<boolean>(false);
 
-  const [detailTab, setDetailTab] = useState<'classes' | 'teachers' | 'subjects' | 'days'>('classes');
-  const [actionEntity, setActionEntity] = useState<'classes' | 'teachers' | 'subjects' | 'days'>('teachers');
+  const [detailTab, setDetailTab] = useState<'classes' | 'teachers' | 'subjects' | 'days' | 'periods'>('classes');
+  const [actionEntity, setActionEntity] = useState<'classes' | 'teachers' | 'subjects' | 'days' | 'periods'>('teachers');
   const [actionMode, setActionMode] = useState<'add' | 'remove' | 'edit'>('add');
 
   const [selectedActionTeacherId, setSelectedActionTeacherId] = useState<string>('');
@@ -556,11 +624,22 @@ export default function App() {
   const [newSubjectCode, setNewSubjectCode] = useState('');
   const [newSubjectPeriods, setNewSubjectPeriods] = useState<string>('');
 
+  // Period creation states (including Break support)
+  const [newPeriodLabel, setNewPeriodLabel] = useState('');
+  const [newPeriodStart, setNewPeriodStart] = useState('15:00');
+  const [newPeriodEnd, setNewPeriodEnd] = useState('15:45');
+  const [newPeriodKind, setNewPeriodKind] = useState<'teaching' | 'break'>('teaching');
+
   const solver = useTimetableSolver();
   const { progress, result } = solver;
 
   const teachingPeriods = useMemo(
     () => institution.config.periods.filter((p) => p.kind === 'teaching'),
+    [institution.config.periods]
+  );
+
+  const breakPeriodsCount = useMemo(
+    () => institution.config.periods.filter((p) => p.kind === 'break').length,
     [institution.config.periods]
   );
 
@@ -634,10 +713,18 @@ export default function App() {
   };
 
   const handleSaveActions = () => {
-    const periodsCount = actionsDraft.config.periods.length;
+    const reindexed = reindexPeriods(actionsDraft.config.periods);
+    const periodsCount = reindexed.length;
     const daysCount = actionsDraft.config.workingDays.length;
+    const firstBreakIdx = reindexed.findIndex((p) => p.kind === 'break');
+
     const normalized: Institution = {
       ...cloneInstitution(actionsDraft),
+      config: {
+        ...actionsDraft.config,
+        periods: reindexed,
+        halfDayStartPeriod: firstBreakIdx >= 0 ? firstBreakIdx : Math.floor(periodsCount / 2),
+      },
       teachers: actionsDraft.teachers.map((t) => ({
         ...t,
         availability: resizeAvailability(t.availability, daysCount, periodsCount),
@@ -647,6 +734,83 @@ export default function App() {
     syncDraftsFromCommitted(normalized);
     setGenerateWarning(null);
     setNotice('Changes saved.');
+  };
+
+  const handleAddPeriodOrBreak = (e: React.FormEvent) => {
+    e.preventDefault();
+    const teachingCount = actionsDraft.config.periods.filter((p) => p.kind === 'teaching').length;
+    const defaultLabel =
+      newPeriodKind === 'break'
+        ? 'Break'
+        : `P${teachingCount + 1}`;
+    const label = newPeriodLabel.trim() || defaultLabel;
+
+    setActionsDraft((prev) => {
+      const nextPeriods = reindexPeriods([
+        ...prev.config.periods,
+        {
+          index: prev.config.periods.length,
+          label,
+          startTime: newPeriodStart || '09:00',
+          endTime: newPeriodEnd || '09:45',
+          kind: newPeriodKind,
+        },
+      ]);
+      return {
+        ...prev,
+        config: {
+          ...prev.config,
+          periods: nextPeriods,
+        },
+      };
+    });
+
+    setNewPeriodLabel('');
+    setHasUnsavedActions(true);
+    setNotice(
+      `Added ${newPeriodKind === 'break' ? 'Break' : 'Period'} "${label}" (${newPeriodStart} – ${newPeriodEnd}). Click Save to apply.`
+    );
+  };
+
+  const handleUpdatePeriodField = (
+    periodIdx: number,
+    patch: Partial<PeriodDefinition>
+  ) => {
+    setActionsDraft((prev) => ({
+      ...prev,
+      config: {
+        ...prev.config,
+        periods: prev.config.periods.map((p, idx) =>
+          idx === periodIdx ? { ...p, ...patch } : p
+        ),
+      },
+    }));
+    setHasUnsavedActions(true);
+  };
+
+  const handleRemovePeriod = (periodIdx: number) => {
+    setActionsDraft((prev) => {
+      const target = prev.config.periods[periodIdx];
+      if (!target) return prev;
+      const remainingTeaching = prev.config.periods.filter(
+        (p, idx) => idx !== periodIdx && p.kind === 'teaching'
+      );
+      if (target.kind === 'teaching' && remainingTeaching.length === 0) {
+        setNotice('At least one teaching period must remain.');
+        return prev;
+      }
+      const nextPeriods = reindexPeriods(
+        prev.config.periods.filter((_, idx) => idx !== periodIdx)
+      );
+      return {
+        ...prev,
+        config: {
+          ...prev.config,
+          periods: nextPeriods,
+        },
+      };
+    });
+    setHasUnsavedActions(true);
   };
 
   const activeActionTeacher = useMemo(
@@ -1196,6 +1360,7 @@ export default function App() {
               {institution.name} · {institution.config.workingDays.length} Working Days ({institution.config.workingDays.join(', ')}) ·{' '}
               {institution.classes.length} Classes · {institution.teachers.length} Teachers ·{' '}
               {institution.subjects.length} Subjects · {teachingPeriods.length} Teaching Periods
+              {breakPeriodsCount > 0 ? ` · ${breakPeriodsCount} Break` : ''}
             </p>
           </div>
 
@@ -1347,6 +1512,7 @@ export default function App() {
                 { id: 'teachers', label: 'Teachers' },
                 { id: 'subjects', label: 'Sub' },
                 { id: 'days', label: 'Days' },
+                { id: 'periods', label: 'Periods' },
               ] as const
             ).map((item) => (
               <button
@@ -1443,6 +1609,31 @@ export default function App() {
             })}
           </div>
         )}
+
+        {detailTab === 'periods' && (
+          <div className="periods-list">
+            {institution.config.periods.map((p) => (
+              <div
+                key={`${p.index}_${p.label}`}
+                className={`period-row-card ${p.kind === 'break' ? 'is-break' : ''}`}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                  <strong>{p.label}</strong>
+                  <span
+                    className={`period-badge ${
+                      p.kind === 'break' ? 'badge-break' : 'badge-teaching'
+                    }`}
+                  >
+                    {p.kind === 'break' ? 'Break' : 'Teaching'}
+                  </span>
+                </div>
+                <div style={{ fontSize: 12, fontWeight: 600, color: '#334155' }}>
+                  {p.startTime || '--:--'} – {p.endTime || '--:--'}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
       </section>
 
       <section id="actions-section" className="planner-section">
@@ -1455,6 +1646,7 @@ export default function App() {
                 { id: 'teachers', label: 'Teachers' },
                 { id: 'subjects', label: 'Subjects' },
                 { id: 'days', label: 'Days' },
+                { id: 'periods', label: 'Periods' },
               ] as const
             ).map((ent) => (
               <button
@@ -1486,7 +1678,7 @@ export default function App() {
           </div>
         )}
 
-        {actionEntity !== 'days' && (
+        {actionEntity !== 'days' && actionEntity !== 'periods' && (
           <div className="mode-bar">
             <button
               type="button"
@@ -1902,6 +2094,138 @@ export default function App() {
                   </button>
                 );
               })}
+            </div>
+          </div>
+        )}
+
+        {actionEntity === 'periods' && (
+          <div>
+            <h3 className="sub-heading">Create, Edit Time &amp; Manage Breaks</h3>
+            <p style={{ margin: '0 0 12px', fontSize: 12, color: '#64748b' }}>
+              Add or remove teaching periods and breaks, edit start/end times, and click <strong>Save</strong> to apply.
+            </p>
+
+            <form
+              onSubmit={handleAddPeriodOrBreak}
+              style={{
+                display: 'flex',
+                flexWrap: 'wrap',
+                alignItems: 'center',
+                gap: 8,
+                padding: 12,
+                borderRadius: 8,
+                background: '#f8fafc',
+                border: '1px solid #e2e8f0',
+                marginBottom: 14,
+              }}
+            >
+              <select
+                value={newPeriodKind}
+                onChange={(e) => {
+                  const nextKind = e.target.value as 'teaching' | 'break';
+                  setNewPeriodKind(nextKind);
+                  if (nextKind === 'break' && !newPeriodLabel) {
+                    setNewPeriodLabel('Break');
+                  } else if (nextKind === 'teaching' && newPeriodLabel === 'Break') {
+                    setNewPeriodLabel('');
+                  }
+                }}
+                className="time-input"
+              >
+                <option value="teaching">Teaching Period</option>
+                <option value="break">Break</option>
+              </select>
+
+              <input
+                type="text"
+                value={newPeriodLabel}
+                onChange={(e) => setNewPeriodLabel(e.target.value)}
+                placeholder={newPeriodKind === 'break' ? 'Break label (e.g. Lunch)' : 'Label (e.g. P8)'}
+                style={{ width: 145, padding: '5px 9px', border: '1px solid #cbd5e1', borderRadius: 6, fontSize: 12 }}
+              />
+
+              <label style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 12, fontWeight: 600 }}>
+                <span>Start:</span>
+                <input
+                  type="time"
+                  value={newPeriodStart}
+                  onChange={(e) => setNewPeriodStart(e.target.value)}
+                  className="time-input"
+                />
+              </label>
+
+              <label style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 12, fontWeight: 600 }}>
+                <span>End:</span>
+                <input
+                  type="time"
+                  value={newPeriodEnd}
+                  onChange={(e) => setNewPeriodEnd(e.target.value)}
+                  className="time-input"
+                />
+              </label>
+
+              <button type="submit" className="btn-mode active-add">
+                + Add {newPeriodKind === 'break' ? 'Break' : 'Period'}
+              </button>
+            </form>
+
+            <div className="periods-list">
+              {actionsDraft.config.periods.map((p, idx) => (
+                <div
+                  key={`${idx}_${p.label}`}
+                  className={`period-row-card ${p.kind === 'break' ? 'is-break' : ''}`}
+                >
+                  <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+                    <input
+                      type="text"
+                      value={p.label}
+                      onChange={(e) => handleUpdatePeriodField(idx, { label: e.target.value })}
+                      style={{ width: 92, padding: '5px 8px', border: '1px solid #cbd5e1', borderRadius: 6, fontSize: 12, fontWeight: 700 }}
+                    />
+
+                    <select
+                      value={p.kind}
+                      onChange={(e) =>
+                        handleUpdatePeriodField(idx, {
+                          kind: e.target.value as 'teaching' | 'break',
+                        })
+                      }
+                      className="time-input"
+                    >
+                      <option value="teaching">Teaching</option>
+                      <option value="break">Break</option>
+                    </select>
+
+                    <label style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 12, fontWeight: 600 }}>
+                      <span>From</span>
+                      <input
+                        type="time"
+                        value={p.startTime ?? ''}
+                        onChange={(e) => handleUpdatePeriodField(idx, { startTime: e.target.value })}
+                        className="time-input"
+                      />
+                    </label>
+
+                    <label style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 12, fontWeight: 600 }}>
+                      <span>To</span>
+                      <input
+                        type="time"
+                        value={p.endTime ?? ''}
+                        onChange={(e) => handleUpdatePeriodField(idx, { endTime: e.target.value })}
+                        className="time-input"
+                      />
+                    </label>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => handleRemovePeriod(idx)}
+                    className="btn-remove-item"
+                  >
+                    Remove
+                  </button>
+                </div>
+              ))}
             </div>
           </div>
         )}
