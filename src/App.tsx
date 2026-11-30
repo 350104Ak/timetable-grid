@@ -32,7 +32,7 @@ type ListTab = 'classes' | 'teachers' | 'subjects' | 'days' | 'periods';
 type ActionTab = 'classes' | 'teachers' | 'subjects' | 'days' | 'periods';
 type ActionMode = 'add' | 'remove' | 'edit';
 
-const PLANNER_STYLES = `
+const GENERATOR_STYLES = `
   @keyframes subtleShake {
     0%, 100% { transform: translateX(0); }
     20% { transform: translateX(-6px); }
@@ -43,14 +43,14 @@ const PLANNER_STYLES = `
   .shake-alert {
     animation: subtleShake 0.36s ease-in-out;
   }
-  .planner-shell {
+  .generator-shell {
     max-width: 1120px;
     margin: 0 auto;
     padding: 24px 18px 64px;
     font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
     color: #0f172a;
   }
-  .planner-section {
+  .generator-section {
     background: #ffffff;
     border: 1px solid #e2e8f0;
     border-radius: 10px;
@@ -353,7 +353,9 @@ function getSlotDayAndPeriod(
     periodIndex = rec.period;
   }
   if (periodIndex < 0 && typeof rec.periodId === 'string') {
-    const foundIdx = periods.findIndex((p) => String((p as unknown as Record<string, unknown>).id ?? p.label) === rec.periodId);
+    const foundIdx = periods.findIndex(
+      (p) => String((p as unknown as Record<string, unknown>).id ?? p.label) === rec.periodId,
+    );
     if (foundIdx >= 0) periodIndex = foundIdx;
   }
 
@@ -374,7 +376,7 @@ export function createBlankInstitution(): Institution {
   const periods: PeriodDefinition[] = [];
   return {
     id: 'inst-blank',
-    name: 'Timetable Workspace',
+    name: 'Timetable Generator',
     config: {
       workingDays,
       periods,
@@ -485,11 +487,6 @@ export default function App(): React.ReactElement {
     [institution.config.periods],
   );
 
-  const breakPeriodsCount = useMemo(
-    () => institution.config.periods.filter((p) => p.kind === 'break').length,
-    [institution.config.periods],
-  );
-
   const discardUnsavedIfAny = useCallback(
     (note?: string): void => {
       if (isDirty) {
@@ -571,7 +568,7 @@ export default function App(): React.ReactElement {
     setValidationError('');
     setConfirmResetOpen(false);
     solver.reset();
-    setStatusMessage('Workspace reset to empty state (0 periods, 0 classes, 0 teachers, 0 subjects).');
+    setStatusMessage('Workspace reset.');
   };
 
   const createAutoAllocationsForClass = (
@@ -768,7 +765,6 @@ export default function App(): React.ReactElement {
       return;
     }
     const code = (subjectCodeInput.trim() || trimmed.slice(0, 3)).toUpperCase();
-    const hasCustomPeriods = subjectPeriodsInput.trim() !== '';
     const periodsVal = clampPeriods(subjectPeriodsInput, DEFAULT_SUBJECT_PERIODS);
     const subId = `sub_${Date.now()}`;
     setDraft((prev) => ({
@@ -786,11 +782,7 @@ export default function App(): React.ReactElement {
     setSubjectCodeInput('');
     setSubjectPeriodsInput('');
     setIsDirty(true);
-    setStatusMessage(
-      hasCustomPeriods
-        ? `Added subject "${trimmed}" (${code}) with ${periodsVal} periods/wk (click Save to keep).`
-        : `Added subject "${trimmed}" (${code}) with ${periodsVal} periods/wk (click Save to keep).`,
-    );
+    setStatusMessage(`Added subject "${trimmed}" (${code}) with ${periodsVal} periods/wk (click Save to keep).`);
   };
 
   const handleImportSubjects = async (e: React.ChangeEvent<HTMLInputElement>): Promise<void> => {
@@ -947,22 +939,16 @@ export default function App(): React.ReactElement {
   }, [solver.result, institution.config.workingDays, institution.config.periods]);
 
   return (
-    <main className="planner-shell">
-      <style>{PLANNER_STYLES}</style>
+    <main className="generator-shell">
+      <style>{GENERATOR_STYLES}</style>
 
-      <header className="planner-section">
+      <header className="generator-section">
         <div
           className="section-header-bar"
           style={{ borderBottom: 'none', marginBottom: 0, paddingBottom: 0 }}
         >
           <div>
-            <h1 style={{ margin: 0, fontSize: 24, fontWeight: 800 }}>Timetable Planner</h1>
-            <p style={{ margin: '4px 0 0', fontSize: 12, color: '#475569' }}>
-              {institution.name} · {institution.config.workingDays.length} Working Days (
-              {institution.config.workingDays.join(', ')}) · {institution.classes.length} Classes ·{' '}
-              {institution.teachers.length} Teachers · {institution.subjects.length} Subjects ·{' '}
-              {teachingPeriodsCount} Teaching Periods · {breakPeriodsCount} Breaks
-            </p>
+            <h1 style={{ margin: 0, fontSize: 24, fontWeight: 800 }}>Timetable Generator</h1>
           </div>
           <div className="tab-row">
             {solver.isRunning ? (
@@ -1022,7 +1008,7 @@ export default function App(): React.ReactElement {
         <div className="alert-info">{statusMessage}</div>
       )}
 
-      <section className="planner-section">
+      <section className="generator-section">
         <div className="section-header-bar">
           <h2 className="section-heading">List / Details</h2>
           <div className="tab-row">
@@ -1135,9 +1121,7 @@ export default function App(): React.ReactElement {
         {listTab === 'periods' && (
           <div className="period-list">
             {institution.config.periods.length === 0 ? (
-              <div style={{ fontSize: 13, color: '#64748b' }}>
-                No periods configured yet. Go to Actions -&gt; Periods to add periods or breaks.
-              </div>
+              <div style={{ fontSize: 13, color: '#64748b' }}>No periods added yet.</div>
             ) : (
               institution.config.periods.map((p) => (
                 <div
@@ -1162,7 +1146,7 @@ export default function App(): React.ReactElement {
         )}
       </section>
 
-      <section className="planner-section">
+      <section className="generator-section">
         <div className="section-header-bar">
           <h2 className="section-heading">Actions</h2>
           <div className="tab-row">
@@ -1636,9 +1620,7 @@ export default function App(): React.ReactElement {
 
             <div className="period-list">
               {draft.config.periods.length === 0 ? (
-                <div style={{ fontSize: 13, color: '#64748b' }}>
-                  No periods added yet. Use the form above to add teaching periods or breaks.
-                </div>
+                <div style={{ fontSize: 13, color: '#64748b' }}>No periods added yet.</div>
               ) : (
                 draft.config.periods.map((p, idx) => (
                   <div
@@ -1738,7 +1720,7 @@ export default function App(): React.ReactElement {
       </section>
 
       {solver.result && (
-        <section className="planner-section">
+        <section className="generator-section">
           <div className="section-header-bar">
             <h2 className="section-heading">Generated Timetable</h2>
             <span style={{ fontSize: 12, color: '#475569' }}>
