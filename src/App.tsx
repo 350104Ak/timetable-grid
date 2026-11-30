@@ -31,6 +31,7 @@ const DEFAULT_SUBJECT_PERIODS = 4;
 type ListTab = 'classes' | 'teachers' | 'subjects' | 'days' | 'periods';
 type ActionTab = 'classes' | 'teachers' | 'subjects' | 'days' | 'periods';
 type ActionMode = 'add' | 'remove' | 'edit';
+type AdvancedTab = 'concessions' | 'blocking' | 'constraints';
 
 const GENERATOR_STYLES = `
   @keyframes subtleShake {
@@ -312,12 +313,32 @@ const GENERATOR_STYLES = `
     background: #f1f5f9;
     font-weight: 700;
   }
+  .adv-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+    gap: 10px;
+  }
+  .adv-card {
+    border: 1px solid #e2e8f0;
+    border-radius: 8px;
+    padding: 12px;
+    background: #f8fafc;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
 `;
 
 function clampPeriods(val: unknown, fallback = DEFAULT_SUBJECT_PERIODS): number {
   const n = Number(val);
   if (!Number.isFinite(n) || n <= 0) return fallback;
   return Math.min(40, Math.max(1, Math.round(n)));
+}
+
+function clampLimit(val: unknown, min: number, max: number, fallback: number): number {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, Math.round(n)));
 }
 
 function makeAvailability(daysCount: number, periodsCount: number, value = true): boolean[][] {
@@ -445,6 +466,7 @@ export default function App(): React.ReactElement {
   const [listTab, setListTab] = useState<ListTab>('classes');
   const [actionTab, setActionTab] = useState<ActionTab>('classes');
   const [actionMode, setActionMode] = useState<ActionMode>('add');
+  const [advancedTab, setAdvancedTab] = useState<AdvancedTab>('concessions');
 
   const [selectedTeacherId, setSelectedTeacherId] = useState<string>('');
   const [classNameInput, setClassNameInput] = useState<string>('');
@@ -937,6 +959,14 @@ export default function App(): React.ReactElement {
     }
     return map;
   }, [solver.result, institution.config.workingDays, institution.config.periods]);
+
+  const constraintEntries = useMemo(
+    () =>
+      Object.entries(draft.constraints as Record<string, unknown>).filter(
+        ([, v]) => typeof v === 'boolean',
+      ) as [string, boolean][],
+    [draft.constraints],
+  );
 
   return (
     <main className="generator-shell">
@@ -1715,6 +1745,184 @@ export default function App(): React.ReactElement {
                 ))
               )}
             </div>
+          </div>
+        )}
+      </section>
+
+      <section className="generator-section">
+        <div className="section-header-bar">
+          <h2 className="section-heading">Advanced</h2>
+          <div className="tab-row">
+            <button
+              type="button"
+              onClick={() => setAdvancedTab('concessions')}
+              className={`btn-tab ${advancedTab === 'concessions' ? 'active' : ''}`}
+            >
+              Concessions
+            </button>
+            <button
+              type="button"
+              onClick={() => setAdvancedTab('blocking')}
+              className={`btn-tab ${advancedTab === 'blocking' ? 'active' : ''}`}
+            >
+              Blocking
+            </button>
+            <button
+              type="button"
+              onClick={() => setAdvancedTab('constraints')}
+              className={`btn-tab ${advancedTab === 'constraints' ? 'active' : ''}`}
+            >
+              Constraints
+            </button>
+            <button
+              type="button"
+              onClick={handleSaveDraft}
+              className="btn-mode active-add"
+            >
+              Save
+            </button>
+          </div>
+        </div>
+
+        {advancedTab === 'concessions' && (
+          <div className="adv-grid">
+            {draft.teachers.length === 0 ? (
+              <div style={{ fontSize: 13, color: '#64748b' }}>No teachers added yet.</div>
+            ) : (
+              draft.teachers.map((t) => (
+                <div key={t.id} className="adv-card">
+                  <strong>
+                    {t.name} ({t.code})
+                  </strong>
+                  <label style={{ fontSize: 12, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <span>Max / Day</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={20}
+                      value={t.maxPeriodsPerDay}
+                      onChange={(e) => {
+                        const val = clampLimit(e.target.value, 0, 20, 6);
+                        setDraft((prev) => ({
+                          ...prev,
+                          teachers: prev.teachers.map((item) =>
+                            item.id === t.id ? { ...item, maxPeriodsPerDay: val } : item,
+                          ),
+                        }));
+                        setIsDirty(true);
+                      }}
+                      className="field-input"
+                      style={{ width: 72 }}
+                    />
+                  </label>
+                  <label style={{ fontSize: 12, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <span>Max / Week</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={80}
+                      value={t.maxPeriodsPerWeek}
+                      onChange={(e) => {
+                        const val = clampLimit(e.target.value, 0, 80, 30);
+                        setDraft((prev) => ({
+                          ...prev,
+                          teachers: prev.teachers.map((item) =>
+                            item.id === t.id ? { ...item, maxPeriodsPerWeek: val } : item,
+                          ),
+                        }));
+                        setIsDirty(true);
+                      }}
+                      className="field-input"
+                      style={{ width: 72 }}
+                    />
+                  </label>
+                  <label style={{ fontSize: 12, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <span>Max Consecutive</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={10}
+                      value={t.maxConsecutivePeriods}
+                      onChange={(e) => {
+                        const val = clampLimit(e.target.value, 1, 10, 3);
+                        setDraft((prev) => ({
+                          ...prev,
+                          teachers: prev.teachers.map((item) =>
+                            item.id === t.id ? { ...item, maxConsecutivePeriods: val } : item,
+                          ),
+                        }));
+                        setIsDirty(true);
+                      }}
+                      className="field-input"
+                      style={{ width: 72 }}
+                    />
+                  </label>
+                </div>
+              ))
+            )}
+          </div>
+        )}
+
+        {advancedTab === 'blocking' && (
+          <div className="adv-grid">
+            {draft.allocations.length === 0 ? (
+              <div style={{ fontSize: 13, color: '#64748b' }}>No lesson allocations added yet.</div>
+            ) : (
+              draft.allocations.map((alloc) => {
+                const sub = draft.subjects.find((s) => s.id === alloc.subjectId);
+                return (
+                  <div key={alloc.id} className="adv-card">
+                    <strong>{sub?.name ?? alloc.subjectId}</strong>
+                    <label style={{ fontSize: 12, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <span>Block Size</span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={6}
+                        value={alloc.blockSize ?? 1}
+                        onChange={(e) => {
+                          const val = clampLimit(e.target.value, 1, 6, 1);
+                          setDraft((prev) => ({
+                            ...prev,
+                            allocations: prev.allocations.map((item) =>
+                              item.id === alloc.id ? { ...item, blockSize: val } : item,
+                            ),
+                          }));
+                          setIsDirty(true);
+                        }}
+                        className="field-input"
+                        style={{ width: 72 }}
+                      />
+                    </label>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        )}
+
+        {advancedTab === 'constraints' && (
+          <div className="adv-grid">
+            {constraintEntries.map(([key, enabled]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => {
+                  setDraft((prev) => ({
+                    ...prev,
+                    constraints: {
+                      ...prev.constraints,
+                      [key]: !enabled,
+                    },
+                  }));
+                  setIsDirty(true);
+                }}
+                className={`day-toggle-btn ${enabled ? 'active-day' : 'leave-day'}`}
+              >
+                <span>{key}</span>
+                <span>{enabled ? 'Enabled' : 'Disabled'}</span>
+              </button>
+            ))}
           </div>
         )}
       </section>
