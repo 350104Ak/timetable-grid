@@ -1157,14 +1157,8 @@ export default function App(): React.ReactElement {
       });
     } else {
       const targetSubject = prev.subjects.find((s) => s.id === rule.targetId);
-      const preferredWindow: 'morning' | 'afternoon' | 'any' =
-        rule.periodIndex < Math.ceil(pCount / 2) ? 'morning' : 'afternoon';
       const existingAllocsForSub = prev.allocations.filter((a) => a.subjectId === rule.targetId);
-      if (existingAllocsForSub.length > 0) {
-        nextAllocations = prev.allocations.map((a) =>
-          a.subjectId === rule.targetId ? { ...a, preferredWindow } : a,
-        );
-      } else if (targetSubject && prev.classes.length > 0) {
+      if (existingAllocsForSub.length === 0 && targetSubject && prev.classes.length > 0) {
         const fallbackTeacherId = prev.teachers[0]?.id ?? 'tch_default';
         nextAllocations = [
           ...prev.allocations,
@@ -1175,7 +1169,6 @@ export default function App(): React.ReactElement {
             target: { classIds: prev.classes.map((c) => c.id), subBatchIds: [] },
             periodsPerWeek: DEFAULT_SUBJECT_PERIODS,
             blockSize: toBlockSize(1),
-            preferredWindow,
           },
         ];
       }
