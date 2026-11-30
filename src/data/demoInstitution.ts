@@ -1,7 +1,9 @@
 import { DEFAULT_CONSTRAINTS } from '../types/timetable';
-import type { DayOfWeek, Institution, PeriodDefinition } from '../types/timetable';
+import type { Institution, PeriodDefinition } from '../types/timetable';
 
-const WORKING_DAYS: DayOfWeek[] = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'];
+type WorkingDay = Institution['config']['workingDays'][number];
+
+const WORKING_DAYS: WorkingDay[] = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'];
 const PERIODS: PeriodDefinition[] = [];
 
 export const demoInstitution: Institution = {

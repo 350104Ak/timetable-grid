@@ -4,7 +4,6 @@ import { DEFAULT_CONSTRAINTS } from './types/timetable';
 import type {
   ClassGroup,
   ConstraintSettings,
-  DayOfWeek,
   Institution,
   LessonAllocation,
   PeriodDefinition,
@@ -15,7 +14,9 @@ import type {
 } from './types/timetable';
 import { useTimetableSolver } from './hooks/useTimetableSolver';
 
-const ALL_DAYS: DayOfWeek[] = [
+type WorkingDay = Institution['config']['workingDays'][number];
+
+const ALL_DAYS: WorkingDay[] = [
   'Monday',
   'Tuesday',
   'Wednesday',
@@ -341,8 +342,35 @@ function reindexPeriods(periods: PeriodDefinition[]): PeriodDefinition[] {
   return periods.map((p, idx) => ({ ...p, index: idx }));
 }
 
+function getSlotDayAndPeriod(
+  slot: TimetableSlot,
+  workingDays: WorkingDay[],
+  periods: PeriodDefinition[],
+): { day: WorkingDay | undefined; periodIndex: number } {
+  const rec = slot as unknown as Record<string, unknown>;
+  let periodIndex = typeof rec.periodIndex === 'number' ? rec.periodIndex : -1;
+  if (periodIndex < 0 && typeof rec.period === 'number') {
+    periodIndex = rec.period;
+  }
+  if (periodIndex < 0 && typeof rec.periodId === 'string') {
+    const foundIdx = periods.findIndex((p) => String((p as unknown as Record<string, unknown>).id ?? p.label) === rec.periodId);
+    if (foundIdx >= 0) periodIndex = foundIdx;
+  }
+
+  let day: WorkingDay | undefined;
+  if (typeof rec.day === 'string') {
+    day = workingDays.find((d) => d.toLowerCase() === String(rec.day).toLowerCase());
+  } else if (typeof rec.dayIndex === 'number') {
+    day = workingDays[rec.dayIndex];
+  } else if (typeof rec.dayId === 'string') {
+    day = workingDays.find((d) => d.toLowerCase() === String(rec.dayId).toLowerCase());
+  }
+
+  return { day, periodIndex };
+}
+
 export function createBlankInstitution(): Institution {
-  const workingDays: DayOfWeek[] = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'];
+  const workingDays: WorkingDay[] = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'];
   const periods: PeriodDefinition[] = [];
   return {
     id: 'inst-blank',
@@ -870,7 +898,7 @@ export default function App(): React.ReactElement {
     setStatusMessage(`Removed "${target.label}" (click Save to keep).`);
   };
 
-  const handleToggleDay = (day: DayOfWeek): void => {
+  const handleToggleDay = (day: WorkingDay): void => {
     setDraft((prev) => {
       const exists = prev.config.workingDays.includes(day);
       if (exists && prev.config.workingDays.length <= 1) {
@@ -904,13 +932,19 @@ export default function App(): React.ReactElement {
   const slotsByDayPeriod = useMemo(() => {
     const map = new Map<string, TimetableSlot[]>();
     for (const slot of solver.result?.slots ?? []) {
-      const key = `${slot.dayIndex}:${slot.periodIndex}`;
+      const { day, periodIndex } = getSlotDayAndPeriod(
+        slot,
+        institution.config.workingDays,
+        institution.config.periods,
+      );
+      if (!day || periodIndex < 0) continue;
+      const key = `${day}:${periodIndex}`;
       const arr = map.get(key) ?? [];
       arr.push(slot);
       map.set(key, arr);
     }
     return map;
-  }, [solver.result]);
+  }, [solver.result, institution.config.workingDays, institution.config.periods]);
 
   return (
     <main className="planner-shell">
@@ -1731,11 +1765,11 @@ export default function App(): React.ReactElement {
                           {period.startTime}-{period.endTime}
                         </div>
                       </td>
-                      {institution.config.workingDays.map((day, dIdx) => {
+                      {institution.config.workingDays.map((day) => {
                         if (period.kind === 'break') {
                           return <td key={day}>{period.label}</td>;
                         }
-                        const cellSlots = slotsByDayPeriod.get(`${dIdx}:${pIdx}`) ?? [];
+                        const cellSlots = slotsByDayPeriod.get(`${day}:${pIdx}`) ?? [];
                         return (
                           <td key={day}>
                             {cellSlots.map((slot) => {
