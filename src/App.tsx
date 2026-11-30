@@ -28,7 +28,7 @@ const ALL_DAYS: WorkingDay[] = [
 ];
 
 const DEFAULT_SUBJECT_PERIODS = 4;
-const DEFAULT_MAX_CONSECUTIVE = 1;
+const DEFAULT_MAX_CONSECUTIVE = 3;
 
 const STORAGE_INSTITUTION_KEY = 'timetable_grid_institution_v1';
 const STORAGE_LOCKED_SLOTS_KEY = 'timetable_grid_locked_slots_v1';
@@ -37,8 +37,17 @@ type ListTab = 'classes' | 'teachers' | 'subjects' | 'days' | 'periods';
 type ActionTab = 'classes' | 'teachers' | 'subjects' | 'days' | 'periods';
 type ActionMode = 'add' | 'remove' | 'edit';
 type AdvancedTab = 'concessions' | 'blocking';
+type BlockingScope = 'teacher' | 'subject';
 
 type PeriodDisabledMap = Record<string, WorkingDay[]>;
+
+interface PeriodAssignmentRule {
+  id: string;
+  scope: BlockingScope;
+  targetId: string;
+  day: WorkingDay | 'ALL';
+  periodIndex: number;
+}
 
 function getPeriodKey(p: PeriodDefinition, idx: number): string {
   const rec = p as unknown as Record<string, unknown>;
@@ -70,6 +79,47 @@ function writeDisabledDaysByPeriod(
     config: {
       ...inst.config,
       disabledDaysByPeriod: map,
+    } as Institution['config'],
+  };
+}
+
+function readPeriodAssignmentRules(inst: Institution): PeriodAssignmentRule[] {
+  const rec = inst.config as unknown as Record<string, unknown>;
+  const raw = rec.periodAssignmentRules;
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+    .map((item, idx) => {
+      const scope: BlockingScope = item.scope === 'subject' ? 'subject' : 'teacher';
+      const rawDay = String(item.day ?? 'ALL');
+      const day: WorkingDay | 'ALL' =
+        rawDay === 'ALL' || !ALL_DAYS.includes(rawDay as WorkingDay)
+          ? 'ALL'
+          : (rawDay as WorkingDay);
+      const periodIndex =
+        typeof item.periodIndex === 'number' && Number.isInteger(item.periodIndex)
+          ? item.periodIndex
+          : 0;
+      return {
+        id: typeof item.id === 'string' && item.id ? item.id : `rule_${idx}`,
+        scope,
+        targetId: String(item.targetId ?? ''),
+        day,
+        periodIndex,
+      };
+    })
+    .filter((r) => Boolean(r.targetId));
+}
+
+function writePeriodAssignmentRules(
+  inst: Institution,
+  rules: PeriodAssignmentRule[],
+): Institution {
+  return {
+    ...inst,
+    config: {
+      ...inst.config,
+      periodAssignmentRules: rules,
     } as Institution['config'],
   };
 }
@@ -444,10 +494,6 @@ const GENERATOR_STYLES = `
     justify-content: space-between;
     gap: 10px;
   }
-  .period-row.break-row {
-    background: #fffbeb;
-    border-color: #fde68a;
-  }
   .period-day-unselect-box {
     border-top: 1px dashed #cbd5e1;
     padding-top: 8px;
@@ -485,14 +531,6 @@ const GENERATOR_STYLES = `
   .badge-teaching {
     background: #dbeafe;
     color: #1e40af;
-    font-size: 11px;
-    font-weight: 700;
-    padding: 2px 8px;
-    border-radius: 999px;
-  }
-  .badge-break {
-    background: #fef3c7;
-    color: #92400e;
     font-size: 11px;
     font-weight: 700;
     padding: 2px 8px;
@@ -576,7 +614,7 @@ const GENERATOR_STYLES = `
   }
   .adv-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
     gap: 12px;
   }
   .adv-card {
@@ -587,6 +625,74 @@ const GENERATOR_STYLES = `
     display: flex;
     flex-direction: column;
     gap: 8px;
+  }
+  .concession-editor-panel {
+    border: 1px solid #cbd5e1;
+    background: #f8fafc;
+    border-radius: 10px;
+    padding: 14px 16px;
+    margin-bottom: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .concession-limits-row {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(185px, 1fr));
+    gap: 10px;
+  }
+  .concession-field-box {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 12px;
+    font-weight: 600;
+    color: #334155;
+  }
+  .concession-sub-block {
+    border-top: 1px solid #e2e8f0;
+    padding-top: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .concession-sub-title {
+    font-size: 12px;
+    font-weight: 700;
+    color: #0f172a;
+  }
+  .disabled-rule-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: #fef2f2;
+    border: 1px solid #fecaca;
+    color: #991b1b;
+    font-size: 11px;
+    font-weight: 600;
+  }
+  .assigned-rule-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 11px;
+    border-radius: 999px;
+    background: #eff6ff;
+    border: 1px solid #bfdbfe;
+    color: #1e3a8a;
+    font-size: 11px;
+    font-weight: 600;
+  }
+  .disabled-rule-remove {
+    border: none;
+    background: transparent;
+    color: inherit;
+    font-weight: 700;
+    cursor: pointer;
+    padding: 0 2px;
+    font-size: 12px;
   }
 
   @media (max-width: 640px) {
@@ -791,6 +897,7 @@ export function createBlankInstitution(): Institution {
       periods,
       halfDayStartPeriod: 0,
       disabledDaysByPeriod: {},
+      periodAssignmentRules: [],
     } as Institution['config'],
     classes: [],
     subBatches: [],
@@ -865,6 +972,16 @@ export default function App(): React.ReactElement {
   const [actionTab, setActionTab] = useState<ActionTab>('classes');
   const [actionMode, setActionMode] = useState<ActionMode>('add');
   const [advancedTab, setAdvancedTab] = useState<AdvancedTab>('concessions');
+
+  const [concessionEditOpen, setConcessionEditOpen] = useState<boolean>(false);
+  const [concessionTeacherId, setConcessionTeacherId] = useState<string>('');
+  const [concessionDaySelect, setConcessionDaySelect] = useState<string>('');
+  const [concessionPeriodSelect, setConcessionPeriodSelect] = useState<string>('');
+
+  const [blockingScope, setBlockingScope] = useState<BlockingScope>('teacher');
+  const [blockingDaySelect, setBlockingDaySelect] = useState<string>('ALL');
+  const [blockingPeriodSelect, setBlockingPeriodSelect] = useState<string>('');
+  const [blockingTargetId, setBlockingTargetId] = useState<string>('');
 
   const [selectedTeacherId, setSelectedTeacherId] = useState<string>('');
   const [selectedEditClassId, setSelectedEditClassId] = useState<string>('');
@@ -972,18 +1089,11 @@ export default function App(): React.ReactElement {
     return row.every((val) => val === false);
   };
 
-  const isTeacherPeriodDisabled = (
-    teacher: Teacher,
-    periodIndex: number,
-    daysCount: number,
-  ): boolean => {
-    if (daysCount <= 0) return false;
-    return Array.from({ length: daysCount }, (_, dIdx) =>
-      teacher.availability?.[dIdx]?.[periodIndex] === false,
-    ).every(Boolean);
-  };
-
-  const toggleTeacherDayOff = (teacherId: string, dayIndex: number): void => {
+  const setTeacherDayDisabledState = (
+    teacherId: string,
+    dayIndex: number,
+    disabled: boolean,
+  ): void => {
     stageDraft((prev) => {
       const pCount = prev.config.periods.length;
       const dCount = prev.config.workingDays.length;
@@ -992,15 +1102,19 @@ export default function App(): React.ReactElement {
         teachers: prev.teachers.map((t) => {
           if (t.id !== teacherId) return t;
           const avail = resizeAvailability(t.availability, dCount, pCount);
-          const currentlyOff = isTeacherDayDisabled(t, dayIndex, pCount);
-          avail[dayIndex] = Array.from({ length: pCount }, () => !currentlyOff);
+          avail[dayIndex] = Array.from({ length: pCount }, () => !disabled);
           return { ...t, availability: avail };
         }),
       };
-    }, 'Teacher day availability updated in draft — click Save.');
+    }, disabled ? 'Full day disabled for teacher in draft — click Save.' : 'Day enabled for teacher in draft — click Save.');
   };
 
-  const toggleTeacherPeriodOff = (teacherId: string, periodIndex: number): void => {
+  const setTeacherPeriodOnDayState = (
+    teacherId: string,
+    dayIndex: number,
+    periodIndex: number,
+    available: boolean,
+  ): void => {
     stageDraft((prev) => {
       const pCount = prev.config.periods.length;
       const dCount = prev.config.workingDays.length;
@@ -1009,14 +1123,120 @@ export default function App(): React.ReactElement {
         teachers: prev.teachers.map((t) => {
           if (t.id !== teacherId) return t;
           const avail = resizeAvailability(t.availability, dCount, pCount);
-          const currentlyOff = isTeacherPeriodDisabled(t, periodIndex, dCount);
-          for (let dIdx = 0; dIdx < dCount; dIdx++) {
-            avail[dIdx][periodIndex] = !currentlyOff;
+          if (avail[dayIndex] && periodIndex >= 0 && periodIndex < pCount) {
+            avail[dayIndex][periodIndex] = available;
           }
           return { ...t, availability: avail };
         }),
       };
-    }, 'Teacher period availability updated in draft — click Save.');
+    }, available ? 'Period re-enabled on day in draft — click Save.' : 'Period disabled on day in draft — click Save.');
+  };
+
+  const applyPeriodAssignmentRule = (
+    prev: Institution,
+    rule: Omit<PeriodAssignmentRule, 'id'>,
+  ): Institution => {
+    const pCount = prev.config.periods.length;
+    const dCount = prev.config.workingDays.length;
+    const targetDayIndices: number[] =
+      rule.day === 'ALL'
+        ? Array.from({ length: dCount }, (_, idx) => idx)
+        : [prev.config.workingDays.findIndex((d) => d === rule.day)].filter((idx) => idx >= 0);
+
+    let nextTeachers = prev.teachers;
+    let nextAllocations = prev.allocations;
+
+    if (rule.scope === 'teacher') {
+      nextTeachers = prev.teachers.map((t) => {
+        if (t.id !== rule.targetId) return t;
+        const avail = resizeAvailability(t.availability, dCount, pCount);
+        for (const dIdx of targetDayIndices) {
+          avail[dIdx] = Array.from({ length: pCount }, (_, pIdx) => pIdx === rule.periodIndex);
+        }
+        return { ...t, availability: avail };
+      });
+    } else {
+      const targetSubject = prev.subjects.find((s) => s.id === rule.targetId);
+      const preferredWindow: 'morning' | 'afternoon' | 'any' =
+        rule.periodIndex < Math.ceil(pCount / 2) ? 'morning' : 'afternoon';
+      const existingAllocsForSub = prev.allocations.filter((a) => a.subjectId === rule.targetId);
+      if (existingAllocsForSub.length > 0) {
+        nextAllocations = prev.allocations.map((a) =>
+          a.subjectId === rule.targetId ? { ...a, preferredWindow } : a,
+        );
+      } else if (targetSubject && prev.classes.length > 0) {
+        const fallbackTeacherId = prev.teachers[0]?.id ?? 'tch_default';
+        nextAllocations = [
+          ...prev.allocations,
+          {
+            id: `alloc_pin_${rule.targetId}_${Date.now()}`,
+            subjectId: rule.targetId,
+            teacherIds: [fallbackTeacherId],
+            target: { classIds: prev.classes.map((c) => c.id), subBatchIds: [] },
+            periodsPerWeek: DEFAULT_SUBJECT_PERIODS,
+            blockSize: toBlockSize(1),
+            preferredWindow,
+          },
+        ];
+      }
+    }
+
+    const existingRules = readPeriodAssignmentRules(prev);
+    const filteredRules = existingRules.filter(
+      (r) =>
+        !(
+          r.scope === rule.scope &&
+          r.day === rule.day &&
+          r.periodIndex === rule.periodIndex
+        ),
+    );
+    const nextRules: PeriodAssignmentRule[] = [
+      ...filteredRules,
+      { ...rule, id: `rule_${Date.now()}_${Math.random().toString(36).slice(2, 6)}` },
+    ];
+
+    return writePeriodAssignmentRules(
+      {
+        ...prev,
+        teachers: nextTeachers,
+        allocations: nextAllocations,
+      },
+      nextRules,
+    );
+  };
+
+  const removePeriodAssignmentRule = (ruleId: string): void => {
+    stageDraft((prev) => {
+      const existingRules = readPeriodAssignmentRules(prev);
+      const targetRule = existingRules.find((r) => r.id === ruleId);
+      const remaining = existingRules.filter((r) => r.id !== ruleId);
+
+      let nextTeachers = prev.teachers;
+      if (targetRule && targetRule.scope === 'teacher') {
+        const pCount = prev.config.periods.length;
+        const dCount = prev.config.workingDays.length;
+        const targetDayIndices: number[] =
+          targetRule.day === 'ALL'
+            ? Array.from({ length: dCount }, (_, idx) => idx)
+            : [prev.config.workingDays.findIndex((d) => d === targetRule.day)].filter(
+                (idx) => idx >= 0,
+              );
+
+        nextTeachers = prev.teachers.map((t) => {
+          if (t.id !== targetRule.targetId) return t;
+          const avail = resizeAvailability(t.availability, dCount, pCount);
+          for (const dIdx of targetDayIndices) {
+            avail[dIdx] = Array.from({ length: pCount }, () => true);
+          }
+          return { ...t, availability: avail };
+        });
+      }
+
+      return writePeriodAssignmentRules(
+        { ...prev, teachers: nextTeachers },
+        remaining,
+      );
+    }, 'Period assignment removed from draft — click Save.');
   };
 
   const toggleNewPeriodDay = (day: WorkingDay): void => {
@@ -1090,6 +1310,14 @@ export default function App(): React.ReactElement {
     setLockedSlots([]);
     setDraft(cloneInstitution(fresh));
     setHasDraftChanges(false);
+    setConcessionEditOpen(false);
+    setConcessionTeacherId('');
+    setConcessionDaySelect('');
+    setConcessionPeriodSelect('');
+    setBlockingScope('teacher');
+    setBlockingDaySelect('ALL');
+    setBlockingPeriodSelect('');
+    setBlockingTargetId('');
     setSelectedTeacherId('');
     setSelectedEditClassId('');
     setSelectedRemoveClassId('');
@@ -1314,6 +1542,10 @@ export default function App(): React.ReactElement {
       return { ...prev, teachers: [...prev.teachers, teacher] };
     }, `Added "${trimmed}" to draft — click Save.`);
     setSelectedTeacherId(id);
+    setConcessionTeacherId((prev) => prev || id);
+    if (blockingScope === 'teacher') {
+      setBlockingTargetId((prev) => prev || id);
+    }
     setTeacherNameInput('');
     setTeacherCodeInput('');
   };
@@ -1353,6 +1585,10 @@ export default function App(): React.ReactElement {
       `Added ${added.length} teachers to draft — click Save.`,
     );
     setSelectedTeacherId((prev) => prev || added[0].id);
+    setConcessionTeacherId((prev) => prev || added[0].id);
+    if (blockingScope === 'teacher') {
+      setBlockingTargetId((prev) => prev || added[0].id);
+    }
   };
 
   const handleAddSubject = (e: React.FormEvent): void => {
@@ -1386,6 +1622,9 @@ export default function App(): React.ReactElement {
       }),
       `Added "${trimmed}" to draft — click Save.`,
     );
+    if (blockingScope === 'subject') {
+      setBlockingTargetId((prev) => prev || subId);
+    }
     setSubjectNameInput('');
     setSubjectCodeInput('');
     setSubjectPeriodsInput('');
@@ -1451,6 +1690,9 @@ export default function App(): React.ReactElement {
         allocations: nextAllocs,
       };
     }, `Added ${added.length} subjects to draft — click Save.`);
+    if (blockingScope === 'subject') {
+      setBlockingTargetId((prev) => prev || added[0].id);
+    }
   };
 
   const handleAddPeriod = (e: React.FormEvent): void => {
@@ -1497,6 +1739,7 @@ export default function App(): React.ReactElement {
       );
     }, `Added "${label}" to draft — click Save.`);
 
+    setBlockingPeriodSelect((prev) => prev || String(nextIdx));
     setPeriodGapMinutes(gapVal);
     setNewPeriodLabel('');
     setNewPeriodStart(endVal);
@@ -1524,20 +1767,29 @@ export default function App(): React.ReactElement {
       const currentMap = readDisabledDaysByPeriod(prev);
       const nextMap: PeriodDisabledMap = { ...currentMap };
       delete nextMap[targetKey];
-      return writeDisabledDaysByPeriod(
-        {
-          ...prev,
-          config: { ...prev.config, periods: updated },
-          teachers: prev.teachers.map((t) => ({
-            ...t,
-            availability: resizeAvailability(
-              t.availability,
-              prev.config.workingDays.length,
-              updated.length,
-            ),
-          })),
-        },
-        nextMap,
+      const existingRules = readPeriodAssignmentRules(prev)
+        .filter((r) => r.periodIndex !== indexToRemove)
+        .map((r) => ({
+          ...r,
+          periodIndex: r.periodIndex > indexToRemove ? r.periodIndex - 1 : r.periodIndex,
+        }));
+      return writePeriodAssignmentRules(
+        writeDisabledDaysByPeriod(
+          {
+            ...prev,
+            config: { ...prev.config, periods: updated },
+            teachers: prev.teachers.map((t) => ({
+              ...t,
+              availability: resizeAvailability(
+                t.availability,
+                prev.config.workingDays.length,
+                updated.length,
+              ),
+            })),
+          },
+          nextMap,
+        ),
+        existingRules,
       );
     }, `Removed "${target.label}" from draft — click Save.`);
   };
@@ -1569,6 +1821,37 @@ export default function App(): React.ReactElement {
       };
     }, 'Working days updated in draft — click Save.');
   };
+
+  const activeConcessionTeacher = useMemo(
+    () => draft.teachers.find((t) => t.id === concessionTeacherId) ?? null,
+    [draft.teachers, concessionTeacherId],
+  );
+
+  const activeConcessionDisabledSlots = useMemo(() => {
+    if (!activeConcessionTeacher) return [];
+    const pCount = draft.config.periods.length;
+    const dCount = draft.config.workingDays.length;
+    const items: { day: WorkingDay; dayIndex: number; periodIndex: number; periodLabel: string }[] = [];
+    for (let dIdx = 0; dIdx < dCount; dIdx++) {
+      const day = draft.config.workingDays[dIdx];
+      for (let pIdx = 0; pIdx < pCount; pIdx++) {
+        if (activeConcessionTeacher.availability?.[dIdx]?.[pIdx] === false) {
+          items.push({
+            day,
+            dayIndex: dIdx,
+            periodIndex: pIdx,
+            periodLabel: draft.config.periods[pIdx]?.label ?? `P${pIdx + 1}`,
+          });
+        }
+      }
+    }
+    return items;
+  }, [activeConcessionTeacher, draft.config.workingDays, draft.config.periods]);
+
+  const draftAssignmentRules = useMemo(
+    () => readPeriodAssignmentRules(draft),
+    [draft],
+  );
 
   const activeTeacher = useMemo(
     () => draft.teachers.find((t) => t.id === selectedTeacherId) ?? null,
@@ -2637,188 +2920,464 @@ export default function App(): React.ReactElement {
             draft.teachers.length === 0 ? (
               <EmptyActionNotice message="Nothing to configure — no teachers added yet." />
             ) : (
-              <div className="adv-grid">
-                {draft.teachers.map((t) => {
-                  const pCount = draft.config.periods.length;
-                  const dCount = draft.config.workingDays.length;
-                  return (
-                    <div key={t.id} className="adv-card">
-                      <strong>
-                        {t.name} ({t.code})
-                      </strong>
-                      <label
-                        style={{
-                          fontSize: 12,
-                          display: 'flex',
-                          justifyContent: 'space-between',
-                          alignItems: 'center',
-                        }}
-                      >
-                        <span>Max / Day</span>
-                        <input
-                          type="number"
-                          min={0}
-                          max={20}
-                          value={t.maxPeriodsPerDay}
-                          onChange={(e) => {
-                            const val = clampLimit(e.target.value, 0, 20, 6);
-                            stageDraft((prev) => ({
-                              ...prev,
-                              teachers: prev.teachers.map((item) =>
-                                item.id === t.id ? { ...item, maxPeriodsPerDay: val } : item,
-                              ),
-                            }));
-                          }}
-                          className="field-input"
-                          style={{ width: 72 }}
-                        />
-                      </label>
-                      <label
-                        style={{
-                          fontSize: 12,
-                          display: 'flex',
-                          justifyContent: 'space-between',
-                          alignItems: 'center',
-                        }}
-                      >
-                        <span>Max / Week</span>
-                        <input
-                          type="number"
-                          min={0}
-                          max={80}
-                          value={t.maxPeriodsPerWeek}
-                          onChange={(e) => {
-                            const val = clampLimit(e.target.value, 0, 80, 30);
-                            stageDraft((prev) => ({
-                              ...prev,
-                              teachers: prev.teachers.map((item) =>
-                                item.id === t.id ? { ...item, maxPeriodsPerWeek: val } : item,
-                              ),
-                            }));
-                          }}
-                          className="field-input"
-                          style={{ width: 72 }}
-                        />
-                      </label>
-                      <label
-                        style={{
-                          fontSize: 12,
-                          display: 'flex',
-                          justifyContent: 'space-between',
-                          alignItems: 'center',
-                        }}
-                      >
-                        <span>Max Continuous</span>
-                        <input
-                          type="number"
-                          min={1}
-                          max={10}
-                          value={t.maxConsecutivePeriods}
-                          onChange={(e) => {
-                            const val = clampLimit(e.target.value, 1, 10, DEFAULT_MAX_CONSECUTIVE);
-                            stageDraft((prev) => ({
-                              ...prev,
-                              teachers: prev.teachers.map((item) =>
-                                item.id === t.id ? { ...item, maxConsecutivePeriods: val } : item,
-                              ),
-                            }));
-                          }}
-                          className="field-input"
-                          style={{ width: 72 }}
-                        />
-                      </label>
+              <div>
+                <div className="mode-bar">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setConcessionEditOpen((prev) => {
+                        const next = !prev;
+                        if (next && !concessionTeacherId && draft.teachers[0]) {
+                          setConcessionTeacherId(draft.teachers[0].id);
+                        }
+                        return next;
+                      });
+                    }}
+                    className={`btn-mode ${concessionEditOpen ? 'active-edit' : ''}`}
+                  >
+                    Edit
+                  </button>
+                </div>
 
-                      <div className="period-day-unselect-box">
-                        <span className="period-day-unselect-title">
-                          Off / Unselected Days (for part-time teachers):
-                        </span>
-                        <div className="period-day-chips">
-                          {draft.config.workingDays.map((day, dIdx) => {
-                            const off = isTeacherDayDisabled(t, dIdx, pCount);
-                            return (
-                              <button
-                                key={day}
-                                type="button"
-                                onClick={() => toggleTeacherDayOff(t.id, dIdx)}
-                                className={`period-day-chip ${off ? 'unselected' : ''}`}
-                              >
-                                {off ? `✕ ${day}` : day}
-                              </button>
-                            );
-                          })}
+                {concessionEditOpen && (
+                  <div className="concession-editor-panel">
+                    <div className="action-form">
+                      <select
+                        value={concessionTeacherId}
+                        onChange={(e) => setConcessionTeacherId(e.target.value)}
+                        aria-label="Select teacher for concession"
+                        className="field-select"
+                        style={{ minWidth: 220 }}
+                      >
+                        <option value="">Select teacher</option>
+                        {draft.teachers.map((t) => (
+                          <option key={t.id} value={t.id}>
+                            {t.name} ({t.code})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    {activeConcessionTeacher ? (
+                      <>
+                        <div className="concession-limits-row">
+                          <label className="concession-field-box">
+                            <span>Max / Day</span>
+                            <input
+                              type="number"
+                              min={0}
+                              max={20}
+                              value={activeConcessionTeacher.maxPeriodsPerDay}
+                              onChange={(e) => {
+                                const val = clampLimit(e.target.value, 0, 20, 6);
+                                stageDraft((prev) => ({
+                                  ...prev,
+                                  teachers: prev.teachers.map((item) =>
+                                    item.id === activeConcessionTeacher.id
+                                      ? { ...item, maxPeriodsPerDay: val }
+                                      : item,
+                                  ),
+                                }));
+                              }}
+                              className="field-input"
+                            />
+                          </label>
+
+                          <label className="concession-field-box">
+                            <span>Max / Week</span>
+                            <input
+                              type="number"
+                              min={0}
+                              max={80}
+                              value={activeConcessionTeacher.maxPeriodsPerWeek}
+                              onChange={(e) => {
+                                const val = clampLimit(e.target.value, 0, 80, 30);
+                                stageDraft((prev) => ({
+                                  ...prev,
+                                  teachers: prev.teachers.map((item) =>
+                                    item.id === activeConcessionTeacher.id
+                                      ? { ...item, maxPeriodsPerWeek: val }
+                                      : item,
+                                  ),
+                                }));
+                              }}
+                              className="field-input"
+                            />
+                          </label>
+
+                          <label className="concession-field-box">
+                            <span>Max Continuous (Consecutive Limit)</span>
+                            <input
+                              type="number"
+                              min={1}
+                              max={10}
+                              value={activeConcessionTeacher.maxConsecutivePeriods}
+                              onChange={(e) => {
+                                const val = clampLimit(
+                                  e.target.value,
+                                  1,
+                                  10,
+                                  DEFAULT_MAX_CONSECUTIVE,
+                                );
+                                stageDraft((prev) => ({
+                                  ...prev,
+                                  teachers: prev.teachers.map((item) =>
+                                    item.id === activeConcessionTeacher.id
+                                      ? { ...item, maxConsecutivePeriods: val }
+                                      : item,
+                                  ),
+                                }));
+                              }}
+                              className="field-input"
+                            />
+                          </label>
+                        </div>
+
+                        <div className="concession-sub-block">
+                          <span className="concession-sub-title">
+                            Disable Specific Period on a Day or Disable Entire Day
+                          </span>
+
+                          <div className="action-form">
+                            <select
+                              value={concessionDaySelect}
+                              onChange={(e) => setConcessionDaySelect(e.target.value)}
+                              aria-label="Select day"
+                              className="field-select"
+                            >
+                              <option value="">Select day</option>
+                              {draft.config.workingDays.map((day) => (
+                                <option key={day} value={day}>
+                                  {day}
+                                </option>
+                              ))}
+                            </select>
+
+                            <select
+                              value={concessionPeriodSelect}
+                              onChange={(e) => setConcessionPeriodSelect(e.target.value)}
+                              aria-label="Select period"
+                              className="field-select"
+                            >
+                              <option value="">Select period</option>
+                              {draft.config.periods.map((per, idx) => (
+                                <option key={`${idx}_${per.label}`} value={String(idx)}>
+                                  {per.label} ({per.startTime} - {per.endTime})
+                                </option>
+                              ))}
+                            </select>
+
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const dIdx = draft.config.workingDays.findIndex(
+                                  (d) => d === concessionDaySelect,
+                                );
+                                const pIdx = Number(concessionPeriodSelect);
+                                if (dIdx < 0) {
+                                  triggerShake('Please select a day first.');
+                                  return;
+                                }
+                                if (
+                                  !Number.isInteger(pIdx) ||
+                                  pIdx < 0 ||
+                                  pIdx >= draft.config.periods.length
+                                ) {
+                                  triggerShake('Please select a period first.');
+                                  return;
+                                }
+                                setTeacherPeriodOnDayState(
+                                  activeConcessionTeacher.id,
+                                  dIdx,
+                                  pIdx,
+                                  false,
+                                );
+                              }}
+                              className="btn-mode active-edit"
+                            >
+                              Disable Period on Day
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const dIdx = draft.config.workingDays.findIndex(
+                                  (d) => d === concessionDaySelect,
+                                );
+                                if (dIdx < 0) {
+                                  triggerShake('Please select a day to disable.');
+                                  return;
+                                }
+                                setTeacherDayDisabledState(
+                                  activeConcessionTeacher.id,
+                                  dIdx,
+                                  true,
+                                );
+                              }}
+                              className="btn-mode active-remove"
+                            >
+                              Disable Entire Day
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const dIdx = draft.config.workingDays.findIndex(
+                                  (d) => d === concessionDaySelect,
+                                );
+                                if (dIdx < 0) {
+                                  triggerShake('Please select a day to enable.');
+                                  return;
+                                }
+                                setTeacherDayDisabledState(
+                                  activeConcessionTeacher.id,
+                                  dIdx,
+                                  false,
+                                );
+                              }}
+                              className="btn-tab"
+                            >
+                              Enable Day
+                            </button>
+                          </div>
+
+                          {activeConcessionDisabledSlots.length > 0 && (
+                            <div className="period-day-chips" style={{ marginTop: 4 }}>
+                              {activeConcessionDisabledSlots.map((item) => (
+                                <span
+                                  key={`${item.day}_${item.periodIndex}`}
+                                  className="disabled-rule-pill"
+                                >
+                                  {item.day} · {item.periodLabel} Off
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setTeacherPeriodOnDayState(
+                                        activeConcessionTeacher.id,
+                                        item.dayIndex,
+                                        item.periodIndex,
+                                        true,
+                                      )
+                                    }
+                                    className="disabled-rule-remove"
+                                    title="Re-enable this period on this day"
+                                  >
+                                    ✕
+                                  </button>
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      </>
+                    ) : (
+                      <EmptyActionNotice message="Select a teacher from the dropdown to edit concessions." />
+                    )}
+                  </div>
+                )}
+
+                <div className="adv-grid">
+                  {draft.teachers.map((t) => {
+                    const pCount = draft.config.periods.length;
+                    const offDaysCount = draft.config.workingDays.filter((_, dIdx) =>
+                      isTeacherDayDisabled(t, dIdx, pCount),
+                    ).length;
+                    return (
+                      <div key={t.id} className="adv-card">
+                        <strong>
+                          {t.name} ({t.code})
+                        </strong>
+                        <div style={{ fontSize: 12, color: '#334155' }}>
+                          Max / Day: <strong>{t.maxPeriodsPerDay}</strong> · Max / Week:{' '}
+                          <strong>{t.maxPeriodsPerWeek}</strong>
+                        </div>
+                        <div style={{ fontSize: 12, color: '#334155' }}>
+                          Max Continuous (Consecutive Limit):{' '}
+                          <strong>{t.maxConsecutivePeriods}</strong>
+                          {offDaysCount > 0 ? ` · Off Days: ${offDaysCount}` : ''}
                         </div>
                       </div>
-
-                      {pCount > 0 && (
-                        <div className="period-day-unselect-box">
-                          <span className="period-day-unselect-title">
-                            Off / Unselected Periods:
-                          </span>
-                          <div className="period-day-chips">
-                            {draft.config.periods.map((per, pIdx) => {
-                              const off = isTeacherPeriodDisabled(t, pIdx, dCount);
-                              return (
-                                <button
-                                  key={`${pIdx}_${per.label}`}
-                                  type="button"
-                                  onClick={() => toggleTeacherPeriodOff(t.id, pIdx)}
-                                  className={`period-day-chip ${off ? 'unselected' : ''}`}
-                                >
-                                  {off ? `✕ ${per.label}` : per.label}
-                                </button>
-                              );
-                            })}
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
+                    );
+                  })}
+                </div>
               </div>
             )
           )}
 
           {advancedTab === 'blocking' && (
-            draft.allocations.length === 0 ? (
-              <EmptyActionNotice message="Nothing to block — no lesson allocations added yet." />
+            draft.config.periods.length === 0 ? (
+              <EmptyActionNotice message="Add periods first in Actions -> Periods to assign periods by Teacher or Subject." />
             ) : (
-              <div className="adv-grid">
-                {draft.allocations.map((alloc) => {
-                  const sub = draft.subjects.find((s) => s.id === alloc.subjectId);
-                  return (
-                    <div key={alloc.id} className="adv-card">
-                      <strong>{sub?.name ?? alloc.subjectId}</strong>
-                      <label
-                        style={{
-                          fontSize: 12,
-                          display: 'flex',
-                          justifyContent: 'space-between',
-                          alignItems: 'center',
-                        }}
-                      >
-                        <span>Block Size</span>
-                        <select
-                          value={String(alloc.blockSize ?? 1)}
-                          onChange={(e) => {
-                            const val = toBlockSize(e.target.value);
-                            stageDraft((prev) => ({
-                              ...prev,
-                              allocations: prev.allocations.map((item) =>
-                                item.id === alloc.id ? { ...item, blockSize: val } : item,
-                              ),
-                            }));
-                          }}
-                          className="field-select"
-                          style={{ width: 84 }}
-                        >
-                          <option value="1">1</option>
-                          <option value="2">2</option>
-                          <option value="3">3</option>
-                        </select>
-                      </label>
+              <div className="concession-editor-panel" style={{ marginBottom: 0 }}>
+                <div className="mode-bar" style={{ marginBottom: 0 }}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBlockingScope('teacher');
+                      setBlockingTargetId(draft.teachers[0]?.id ?? '');
+                    }}
+                    className={`btn-mode ${blockingScope === 'teacher' ? 'active-edit' : ''}`}
+                  >
+                    Teacher Wise
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBlockingScope('subject');
+                      setBlockingTargetId(draft.subjects[0]?.id ?? '');
+                    }}
+                    className={`btn-mode ${blockingScope === 'subject' ? 'active-edit' : ''}`}
+                  >
+                    Subject Wise
+                  </button>
+                </div>
+
+                <div className="action-form">
+                  <select
+                    value={blockingDaySelect}
+                    onChange={(e) => setBlockingDaySelect(e.target.value)}
+                    aria-label="Select day for period assignment"
+                    className="field-select"
+                  >
+                    <option value="ALL">All Days</option>
+                    {draft.config.workingDays.map((day) => (
+                      <option key={day} value={day}>
+                        {day}
+                      </option>
+                    ))}
+                  </select>
+
+                  <select
+                    value={blockingPeriodSelect}
+                    onChange={(e) => setBlockingPeriodSelect(e.target.value)}
+                    aria-label="Select period to assign"
+                    className="field-select"
+                  >
+                    <option value="">Select period</option>
+                    {draft.config.periods.map((per, idx) => (
+                      <option key={`${idx}_${per.label}`} value={String(idx)}>
+                        {per.label} ({per.kind === 'break' ? 'Break' : 'Teaching'} · {per.startTime} - {per.endTime})
+                      </option>
+                    ))}
+                  </select>
+
+                  {blockingScope === 'teacher' ? (
+                    <select
+                      value={blockingTargetId}
+                      onChange={(e) => setBlockingTargetId(e.target.value)}
+                      aria-label="Select teacher for period assignment"
+                      className="field-select"
+                      style={{ minWidth: 200 }}
+                    >
+                      <option value="">Select teacher</option>
+                      {draft.teachers.map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.name} ({t.code})
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <select
+                      value={blockingTargetId}
+                      onChange={(e) => setBlockingTargetId(e.target.value)}
+                      aria-label="Select subject for period assignment"
+                      className="field-select"
+                      style={{ minWidth: 200 }}
+                    >
+                      <option value="">Select subject</option>
+                      {draft.subjects.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.name} ({s.code})
+                        </option>
+                      ))}
+                    </select>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const pIdx = Number(blockingPeriodSelect);
+                      if (
+                        !Number.isInteger(pIdx) ||
+                        pIdx < 0 ||
+                        pIdx >= draft.config.periods.length
+                      ) {
+                        triggerShake('Please select a period first.');
+                        return;
+                      }
+                      if (!blockingTargetId) {
+                        triggerShake(
+                          blockingScope === 'teacher'
+                            ? 'Please select a teacher to assign this period.'
+                            : 'Please select a subject to assign this period.',
+                        );
+                        return;
+                      }
+                      const chosenDay: WorkingDay | 'ALL' =
+                        blockingDaySelect === 'ALL'
+                          ? 'ALL'
+                          : (blockingDaySelect as WorkingDay);
+
+                      const targetLabel =
+                        blockingScope === 'teacher'
+                          ? draft.teachers.find((t) => t.id === blockingTargetId)?.name ?? 'Teacher'
+                          : draft.subjects.find((s) => s.id === blockingTargetId)?.name ?? 'Subject';
+                      const perLabel = draft.config.periods[pIdx]?.label ?? `P${pIdx + 1}`;
+                      const dayLabel = chosenDay === 'ALL' ? 'All Days' : chosenDay;
+
+                      stageDraft(
+                        (prev) =>
+                          applyPeriodAssignmentRule(prev, {
+                            scope: blockingScope,
+                            targetId: blockingTargetId,
+                            day: chosenDay,
+                            periodIndex: pIdx,
+                          }),
+                        `Assigned ${perLabel} (${dayLabel}) to ${targetLabel} in draft — click Save.`,
+                      );
+                    }}
+                    className="btn-mode active-add"
+                  >
+                    Assign Period
+                  </button>
+                </div>
+
+                {draftAssignmentRules.length > 0 && (
+                  <div className="concession-sub-block">
+                    <span className="concession-sub-title">Assigned Periods</span>
+                    <div className="period-day-chips">
+                      {draftAssignmentRules.map((rule) => {
+                        const perLabel =
+                          draft.config.periods[rule.periodIndex]?.label ??
+                          `P${rule.periodIndex + 1}`;
+                        const dayLabel = rule.day === 'ALL' ? 'All Days' : rule.day;
+                        const entityLabel =
+                          rule.scope === 'teacher'
+                            ? `Teacher: ${
+                                draft.teachers.find((t) => t.id === rule.targetId)?.name ??
+                                rule.targetId
+                              }`
+                            : `Subject: ${
+                                draft.subjects.find((s) => s.id === rule.targetId)?.name ??
+                                rule.targetId
+                              }`;
+                        return (
+                          <span key={rule.id} className="assigned-rule-pill">
+                            {dayLabel} · {perLabel} → {entityLabel}
+                            <button
+                              type="button"
+                              onClick={() => removePeriodAssignmentRule(rule.id)}
+                              className="disabled-rule-remove"
+                              title="Remove assignment"
+                            >
+                              ✕
+                            </button>
+                          </span>
+                        );
+                      })}
                     </div>
-                  );
-                })}
+                  </div>
+                )}
               </div>
             )
           )}
