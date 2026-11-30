@@ -1,20 +1,23 @@
-import React, { useMemo, useState } from 'react';
-import { useTimetableSolver } from './hooks/useTimetableSolver';
-import { ManualSlotEditor } from './ManualSlotEditor';
-import {
-  BlockSize,
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import * as XLSX from 'xlsx';
+import { DEFAULT_CONSTRAINTS } from './types/timetable';
+import type {
+  ConstraintSettings,
+  DayOfWeek,
   Institution,
   LessonAllocation,
   PeriodDefinition,
+  PeriodKind,
+  Room,
+  Subject,
   Teacher,
+  ClassGroup,
   TimetableSlot,
 } from './types/timetable';
+import { createDemoInstitution } from './data/demoInstitution';
+import { useTimetableSolver } from './hooks/useTimetableSolver';
 
-type SubjectItem = Institution['subjects'][number];
-
-const DEFAULT_SUBJECT_PERIODS = 4;
-
-const ALL_WEEK_DAYS = [
+const ALL_DAYS: DayOfWeek[] = [
   'Monday',
   'Tuesday',
   'Wednesday',
@@ -22,63 +25,39 @@ const ALL_WEEK_DAYS = [
   'Friday',
   'Saturday',
   'Sunday',
-] as const;
+];
 
-const PHASE_LABEL: Record<string, string> = {
-  preparing: 'Preparing',
-  hard: 'Hard constraints (backtracking)',
-  repair: 'Repairing',
-  soft: 'Soft constraints (annealing)',
-  finalizing: 'Finalising',
-};
+const DEFAULT_SUBJECT_PERIODS = 4;
 
-const LAYOUT_STYLES = `
+type ListTab = 'classes' | 'teachers' | 'subjects' | 'days' | 'periods';
+type ActionTab = 'classes' | 'teachers' | 'subjects' | 'days' | 'periods';
+type ActionMode = 'add' | 'remove' | 'edit';
+
+const PLANNER_STYLES = `
   @keyframes subtleShake {
     0%, 100% { transform: translateX(0); }
-    18% { transform: translateX(-7px) rotate(-0.4deg); }
-    36% { transform: translateX(7px) rotate(0.4deg); }
-    54% { transform: translateX(-5px); }
-    72% { transform: translateX(5px); }
-    90% { transform: translateX(-2px); }
+    20% { transform: translateX(-6px); }
+    40% { transform: translateX(6px); }
+    60% { transform: translateX(-4px); }
+    80% { transform: translateX(4px); }
   }
-
-  @keyframes smoothReveal {
-    from {
-      opacity: 0;
-      transform: translateY(-8px) scale(0.99);
-    }
-    to {
-      opacity: 1;
-      transform: translateY(0) scale(1);
-    }
+  .shake-alert {
+    animation: subtleShake 0.36s ease-in-out;
   }
-
-  @keyframes pulseAttention {
-    0%, 100% { box-shadow: 0 0 0 0 rgba(5, 150, 105, 0.35); }
-    50% { box-shadow: 0 0 0 6px rgba(5, 150, 105, 0); }
-  }
-
   .planner-shell {
-    max-width: 1280px;
+    max-width: 1120px;
     margin: 0 auto;
-    padding: 24px 20px 56px;
+    padding: 24px 18px 64px;
     font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
     color: #0f172a;
-    background: linear-gradient(180deg, #f8fafc 0%, #f1f5f9 100%);
-    min-height: 100vh;
   }
   .planner-section {
     background: #ffffff;
-    border: 1px solid #cbd5e1;
-    border-radius: 12px;
+    border: 1px solid #e2e8f0;
+    border-radius: 10px;
     padding: 18px 20px;
-    margin-bottom: 20px;
-    box-shadow: 0 2px 6px rgba(15, 23, 42, 0.04);
-    transition: border-color 0.2s ease, box-shadow 0.2s ease;
-  }
-  .planner-section:hover {
-    border-color: #94a3b8;
-    box-shadow: 0 8px 20px rgba(15, 23, 42, 0.06);
+    margin-bottom: 18px;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
   }
   .section-header-bar {
     display: flex;
@@ -92,18 +71,8 @@ const LAYOUT_STYLES = `
   }
   .section-heading {
     margin: 0;
-    font-size: 18px;
+    font-size: 17px;
     font-weight: 700;
-    line-height: 1.3;
-    color: #0f172a;
-    letter-spacing: -0.01em;
-  }
-  .sub-heading {
-    margin: 14px 0 8px;
-    font-size: 14px;
-    font-weight: 700;
-    line-height: 1.35;
-    color: #1e293b;
   }
   .tab-row {
     display: flex;
@@ -112,915 +81,590 @@ const LAYOUT_STYLES = `
     align-items: center;
   }
   .btn-tab {
-    padding: 6px 12px;
+    padding: 6px 13px;
+    border-radius: 6px;
+    border: 1px solid #cbd5e1;
+    background: #f8fafc;
+    color: #1e293b;
     font-size: 13px;
     font-weight: 600;
-    border-radius: 7px;
-    border: 1px solid #94a3b8;
-    background: #ffffff;
-    color: #0f172a;
     cursor: pointer;
-    transition: all 0.16s ease;
+    transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
   }
   .btn-tab:hover {
-    background: #f1f5f9;
-    border-color: #64748b;
+    background: #e2e8f0;
     color: #0f172a;
-    transform: translateY(-1px);
-  }
-  .btn-tab:active {
-    transform: scale(0.97);
   }
   .btn-tab.active {
     background: #0f172a;
     color: #ffffff;
     border-color: #0f172a;
-    box-shadow: 0 2px 6px rgba(15, 23, 42, 0.2);
   }
   .btn-tab.active:hover {
     background: #1e293b;
     color: #ffffff;
   }
-  .mode-bar {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
-    padding: 10px 12px;
-    background: #f1f5f9;
-    border-radius: 8px;
-    margin-bottom: 14px;
-  }
   .btn-mode {
-    padding: 6px 12px;
-    font-size: 12px;
-    font-weight: 600;
+    padding: 6px 13px;
     border-radius: 6px;
     border: 1px solid #cbd5e1;
     background: #ffffff;
     color: #1e293b;
+    font-size: 13px;
+    font-weight: 600;
     cursor: pointer;
-    transition: all 0.16s ease;
+    transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
   }
   .btn-mode:hover {
-    transform: translateY(-1px);
-    box-shadow: 0 2px 6px rgba(15, 23, 42, 0.08);
+    background: #f1f5f9;
     color: #0f172a;
   }
-  .btn-mode:active {
-    transform: scale(0.97);
-  }
   .btn-mode.active-add {
-    background: #059669;
-    border-color: #059669;
+    background: #15803d;
     color: #ffffff;
+    border-color: #15803d;
   }
   .btn-mode.active-add:hover {
-    background: #047857;
-    border-color: #047857;
+    background: #166534;
     color: #ffffff;
   }
   .btn-mode.active-remove {
-    background: #dc2626;
-    border-color: #dc2626;
+    background: #b91c1c;
+    color: #ffffff;
+    border-color: #b91c1c;
+  }
+  .btn-mode.active-remove:hover {
+    background: #991b1b;
     color: #ffffff;
   }
   .btn-mode.active-edit {
-    background: #4f46e5;
-    border-color: #4f46e5;
+    background: #1d4ed8;
+    color: #ffffff;
+    border-color: #1d4ed8;
+  }
+  .btn-mode.active-edit:hover {
+    background: #1e40af;
     color: #ffffff;
   }
-  .pulse-save {
-    animation: pulseAttention 1.6s infinite;
-  }
-  .btn-shake {
-    animation: subtleShake 0.45s cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
-    background: #b91c1c !important;
-    border-color: #b91c1c !important;
-    color: #ffffff !important;
-  }
-  .validation-alert-box {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 14px;
-    padding: 14px 16px;
-    margin-bottom: 18px;
-    border-radius: 10px;
-    border: 1px solid #f59e0b;
-    border-left: 5px solid #d97706;
-    background: linear-gradient(135deg, #fffbeb 0%, #fef3c7 100%);
-    color: #78350f;
-    box-shadow: 0 8px 20px rgba(217, 119, 6, 0.14);
-    animation: smoothReveal 0.25s ease-out forwards, subtleShake 0.42s ease-in-out;
-  }
-  .unsaved-note {
-    padding: 9px 12px;
-    margin-bottom: 14px;
-    border-radius: 7px;
-    border: 1px solid #fcd34d;
-    background: #fffbeb;
-    color: #92400e;
+  .btn-remove-item {
+    padding: 5px 10px;
+    border-radius: 6px;
+    border: 1px solid #fecaca;
+    background: #fef2f2;
+    color: #b91c1c;
     font-size: 12px;
     font-weight: 600;
-    animation: smoothReveal 0.2s ease-out forwards;
+    cursor: pointer;
+  }
+  .btn-remove-item:hover {
+    background: #fee2e2;
+    color: #991b1b;
+  }
+  .mode-bar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 14px;
+  }
+  .card-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+    gap: 10px;
+  }
+  .item-card {
+    border: 1px solid #e2e8f0;
+    border-radius: 8px;
+    padding: 10px 12px;
+    background: #f8fafc;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .days-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+    gap: 8px;
+  }
+  .day-toggle-btn {
+    padding: 8px 12px;
+    border-radius: 8px;
+    border: 1px solid #cbd5e1;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    background: #ffffff;
+    color: #1e293b;
+  }
+  .day-toggle-btn.active-day {
+    background: #ecfdf5;
+    border-color: #6ee7b7;
+    color: #065f46;
+  }
+  .day-toggle-btn.leave-day {
+    background: #fef2f2;
+    border-color: #fecaca;
+    color: #991b1b;
+  }
+  .period-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .period-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 10px 12px;
+    border: 1px solid #e2e8f0;
+    border-radius: 8px;
+    background: #f8fafc;
+  }
+  .period-row.break-row {
+    background: #fffbeb;
+    border-color: #fde68a;
+  }
+  .badge-teaching {
+    background: #dbeafe;
+    color: #1e40af;
+    font-size: 11px;
+    font-weight: 700;
+    padding: 2px 8px;
+    border-radius: 999px;
+  }
+  .badge-break {
+    background: #fef3c7;
+    color: #92400e;
+    font-size: 11px;
+    font-weight: 700;
+    padding: 2px 8px;
+    border-radius: 999px;
+  }
+  .field-input, .field-select {
+    padding: 6px 10px;
+    border: 1px solid #cbd5e1;
+    border-radius: 6px;
+    font-size: 13px;
+    background: #ffffff;
+    color: #0f172a;
   }
   .confirm-reset-box {
+    border: 1px solid #fca5a5;
+    background: #fef2f2;
+    color: #7f1d1d;
+    border-radius: 8px;
+    padding: 12px 16px;
+    margin-bottom: 16px;
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
     gap: 12px;
-    padding: 12px 14px;
-    margin-bottom: 18px;
-    border-radius: 8px;
-    border: 1px solid #fca5a5;
-    background: #fef2f2;
-    color: #7f1d1d;
     font-size: 13px;
     font-weight: 600;
-    animation: smoothReveal 0.2s ease-out forwards;
   }
-  .card-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
-    gap: 10px;
-  }
-  .item-card {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    padding: 10px 12px;
-    border: 1px solid #e2e8f0;
-    border-radius: 8px;
-    background: #f8fafc;
-    font-size: 13px;
-    transition: all 0.16s ease;
-    animation: smoothReveal 0.2s ease-out forwards;
-  }
-  .item-card:hover {
-    border-color: #cbd5e1;
-    background: #ffffff;
-    transform: translateY(-1px);
-    box-shadow: 0 3px 10px rgba(15, 23, 42, 0.05);
-  }
-  .subject-edit-card {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 8px;
-    padding: 10px 12px;
-    border: 1px solid #cbd5e1;
-    border-radius: 8px;
-    background: #f8fafc;
-    font-size: 12px;
-    transition: all 0.16s ease;
-  }
-  .subject-edit-card:hover {
-    border-color: #94a3b8;
-    background: #ffffff;
-  }
-  .days-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(165px, 1fr));
-    gap: 10px;
-  }
-  .day-toggle-btn {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 10px 12px;
-    border-radius: 8px;
-    border: 1px solid #cbd5e1;
-    font-size: 13px;
-    font-weight: 600;
-    cursor: pointer;
-    background: #ffffff;
-    color: #0f172a;
-    transition: all 0.16s ease;
-  }
-  .day-toggle-btn:hover {
-    transform: translateY(-1px);
-    box-shadow: 0 3px 8px rgba(15, 23, 42, 0.06);
-  }
-  .day-toggle-btn:active {
-    transform: scale(0.98);
-  }
-  .day-toggle-btn.active-day {
-    border-color: #059669;
-    background: #ecfdf5;
-    color: #065f46;
-  }
-  .day-toggle-btn.leave-day {
-    border-color: #e2e8f0;
-    background: #f8fafc;
-    color: #64748b;
-  }
-  .periods-list {
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-  }
-  .period-row-card {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    padding: 10px 14px;
-    border-radius: 9px;
-    border: 1px solid #cbd5e1;
-    background: #f8fafc;
-    transition: all 0.16s ease;
-    animation: smoothReveal 0.2s ease-out forwards;
-  }
-  .period-row-card:hover {
-    background: #ffffff;
-    border-color: #94a3b8;
-    box-shadow: 0 3px 10px rgba(15, 23, 42, 0.05);
-  }
-  .period-row-card.is-break {
+  .unsaved-note {
+    margin-bottom: 12px;
+    padding: 8px 12px;
+    border-radius: 6px;
     background: #fffbeb;
-    border-color: #fcd34d;
-  }
-  .period-badge {
-    display: inline-flex;
-    align-items: center;
-    padding: 3px 9px;
-    border-radius: 999px;
-    font-size: 11px;
-    font-weight: 700;
-  }
-  .badge-teaching {
-    background: #e0e7ff;
-    color: #3730a3;
-  }
-  .badge-break {
-    background: #fef3c7;
+    border: 1px solid #fde68a;
     color: #92400e;
-  }
-  .time-input {
-    padding: 5px 8px;
-    border: 1px solid #94a3b8;
-    border-radius: 6px;
     font-size: 12px;
     font-weight: 600;
-    color: #0f172a;
-    background: #ffffff;
   }
-  .btn-remove-item {
-    padding: 5px 10px;
-    font-size: 12px;
-    font-weight: 600;
-    border-radius: 6px;
-    border: 1px solid #fca5a5;
+  .alert-error {
+    margin-bottom: 14px;
+    padding: 10px 14px;
+    border-radius: 8px;
     background: #fef2f2;
-    color: #b91c1c;
-    cursor: pointer;
-    white-space: nowrap;
-    transition: all 0.15s ease;
+    border: 1px solid #fca5a5;
+    color: #991b1b;
+    font-size: 13px;
+    font-weight: 600;
   }
-  .btn-remove-item:hover {
-    background: #fee2e2;
-    transform: translateY(-1px);
+  .alert-info {
+    margin-bottom: 14px;
+    padding: 10px 14px;
+    border-radius: 8px;
+    background: #f0fdf4;
+    border: 1px solid #86efac;
+    color: #166534;
+    font-size: 13px;
+    font-weight: 500;
   }
-  .btn-remove-item:active {
-    transform: scale(0.96);
-  }
-  .matrix-table {
+  .grid-preview-table {
     width: 100%;
     border-collapse: collapse;
     font-size: 12px;
   }
-  .matrix-table th,
-  .matrix-table td {
+  .grid-preview-table th, .grid-preview-table td {
     border: 1px solid #cbd5e1;
-    padding: 8px;
+    padding: 7px 9px;
+    text-align: left;
     vertical-align: top;
   }
-  .matrix-table th {
+  .grid-preview-table th {
     background: #f1f5f9;
     font-weight: 700;
-    text-align: center;
-  }
-  .reveal-panel {
-    animation: smoothReveal 0.28s ease-out forwards;
   }
 `;
 
-function reindexPeriods(list: PeriodDefinition[]): PeriodDefinition[] {
-  return list.map((p, idx) => ({
-    ...p,
-    index: idx,
-  }));
+function clampPeriods(val: unknown, fallback = DEFAULT_SUBJECT_PERIODS): number {
+  const n = Number(val);
+  if (!Number.isFinite(n) || n <= 0) return fallback;
+  return Math.min(40, Math.max(1, Math.round(n)));
 }
 
-function defaultPeriods(): PeriodDefinition[] {
-  return reindexPeriods([
-    { index: 0, label: 'P1', startTime: '09:00', endTime: '09:45', kind: 'teaching' },
-    { index: 1, label: 'P2', startTime: '09:45', endTime: '10:30', kind: 'teaching' },
-    { index: 2, label: 'P3', startTime: '10:30', endTime: '11:15', kind: 'teaching' },
-    { index: 3, label: 'P4', startTime: '11:15', endTime: '12:00', kind: 'teaching' },
-    { index: 4, label: 'Break', startTime: '12:00', endTime: '12:30', kind: 'break' },
-    { index: 5, label: 'P5', startTime: '12:30', endTime: '13:15', kind: 'teaching' },
-    { index: 6, label: 'P6', startTime: '13:15', endTime: '14:00', kind: 'teaching' },
-    { index: 7, label: 'P7', startTime: '14:00', endTime: '14:45', kind: 'teaching' },
-  ]);
+function makeAvailability(daysCount: number, periodsCount: number, value = true): boolean[][] {
+  return Array.from({ length: Math.max(1, daysCount) }, () =>
+    Array.from({ length: periodsCount }, () => value),
+  );
 }
 
-function createBlankInstitution(): Institution {
-  const workingDays = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'];
-  const periods = defaultPeriods();
+function resizeAvailability(
+  existing: boolean[][] | undefined,
+  daysCount: number,
+  periodsCount: number,
+): boolean[][] {
+  return Array.from({ length: Math.max(1, daysCount) }, (_, d) =>
+    Array.from({ length: periodsCount }, (_, p) =>
+      existing && existing[d] && typeof existing[d][p] === 'boolean' ? existing[d][p] : true,
+    ),
+  );
+}
 
+function reindexPeriods(periods: PeriodDefinition[]): PeriodDefinition[] {
+  return periods.map((p, idx) => ({ ...p, index: idx }));
+}
+
+export function createBlankInstitution(): Institution {
+  const workingDays: DayOfWeek[] = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'];
+  const periods: PeriodDefinition[] = [];
   return {
-    id: 'inst_custom',
+    id: 'inst-blank',
     name: 'Timetable Workspace',
     config: {
       workingDays,
       periods,
-      halfDayStartPeriod: 4,
+      halfDayStartPeriod: 0,
     },
     classes: [],
-    teachers: [],
+    subBatches: [],
     subjects: [],
-    rooms: [
-      { id: 'room_default_1', name: 'Room 1', type: 'classroom', capacity: 60 },
-      { id: 'room_default_2', name: 'Room 2', type: 'classroom', capacity: 60 },
-    ],
+    teachers: [],
+    rooms: [],
     allocations: [],
-    constraints: {},
-  } as unknown as Institution;
+    parallelBlocks: [],
+    constraints: DEFAULT_CONSTRAINTS as ConstraintSettings,
+  };
 }
 
-function clampPeriods(val: unknown, fallback = DEFAULT_SUBJECT_PERIODS): number {
-  const num = typeof val === 'number' ? val : Number(val);
-  if (!Number.isFinite(num) || num <= 0) return fallback;
-  return Math.max(1, Math.min(20, Math.round(num)));
+function cloneInstitution(inst: Institution): Institution {
+  return structuredClone(inst);
 }
 
-function cloneInstitution(src: Institution): Institution {
-  return JSON.parse(JSON.stringify(src)) as Institution;
-}
-
-function makeAvailability(daysCount: number, periodsCount: number, defaultValue = true): boolean[][] {
-  return Array.from({ length: daysCount }, () => Array.from({ length: periodsCount }, () => defaultValue));
-}
-
-function resizeAvailability(
-  current: boolean[][] | undefined,
-  daysCount: number,
-  periodsCount: number
-): boolean[][] {
-  return Array.from({ length: daysCount }, (_, d) =>
-    Array.from({ length: periodsCount }, (_, p) => {
-      const val = current?.[d]?.[p];
-      return typeof val === 'boolean' ? val : true;
-    })
-  );
-}
-
-function parseDelimitedLine(line: string, delimiter: string): string[] {
-  const result: string[] = [];
-  let current = '';
-  let inQuotes = false;
-
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i];
-    if (ch === '"') {
-      if (inQuotes && line[i + 1] === '"') {
-        current += '"';
-        i++;
-      } else {
-        inQuotes = !inQuotes;
-      }
-    } else if (ch === delimiter && !inQuotes) {
-      result.push(current.trim());
-      current = '';
-    } else {
-      current += ch;
+function parseSpreadsheetRows(textOrBuffer: ArrayBuffer): Record<string, string>[] {
+  const wb = XLSX.read(textOrBuffer, { type: 'array' });
+  const firstSheet = wb.SheetNames[0];
+  if (!firstSheet) return [];
+  const raw = XLSX.utils.sheet_to_json<Record<string, unknown>>(wb.Sheets[firstSheet], {
+    defval: '',
+  });
+  return raw.map((row) => {
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(row)) {
+      out[String(k).trim().toLowerCase()] = String(v ?? '').trim();
     }
-  }
-  result.push(current.trim());
-  return result;
-}
-
-async function parseSpreadsheetRows(file: File): Promise<Record<string, string>[]> {
-  const rawText = await file.text();
-  const trimmed = rawText.trim();
-  if (!trimmed) return [];
-
-  if (trimmed.toLowerCase().includes('<table')) {
-    const doc = new DOMParser().parseFromString(rawText, 'text/html');
-    const trList = Array.from(doc.querySelectorAll('tr'));
-    if (trList.length < 2) return [];
-    const headers = Array.from(trList[0].querySelectorAll('th,td')).map((c) =>
-      (c.textContent ?? '').trim().toLowerCase()
-    );
-    return trList.slice(1).map((tr) => {
-      const cells = Array.from(tr.querySelectorAll('td,th')).map((c) => (c.textContent ?? '').trim());
-      const rowObj: Record<string, string> = {};
-      headers.forEach((h, idx) => {
-        if (h) rowObj[h] = cells[idx] ?? '';
-      });
-      return rowObj;
-    });
-  }
-
-  const lines = rawText
-    .replace(/\r\n/g, '\n')
-    .replace(/\r/g, '\n')
-    .split('\n')
-    .map((l) => l.trim())
-    .filter(Boolean);
-
-  if (lines.length === 0) return [];
-  const delimiter = lines[0].includes('\t') ? '\t' : ',';
-  const firstCells = parseDelimitedLine(lines[0], delimiter);
-  const firstLower = firstCells.map((c) => c.toLowerCase());
-
-  const knownHeaders = new Set([
-    'name',
-    'class',
-    'classname',
-    'class name',
-    'subject',
-    'subjectname',
-    'subject name',
-    'teacher',
-    'teachername',
-    'teacher name',
-    'code',
-    'periods',
-    'periodsperweek',
-    'periods_per_week',
-    'maxweek',
-    'max_week',
-    'max periods',
-    'concession',
-    'noconsecutive',
-    'no_consecutive',
-    'continuous',
-  ]);
-
-  const hasHeaderRow = firstLower.some((h) => knownHeaders.has(h));
-  const headers = hasHeaderRow ? firstLower : ['name', 'code', 'periods'];
-  const dataLines = hasHeaderRow ? lines.slice(1) : lines;
-
-  return dataLines.map((line) => {
-    const vals = parseDelimitedLine(line, delimiter);
-    const rowObj: Record<string, string> = {};
-    headers.forEach((h, idx) => {
-      if (h) rowObj[h] = vals[idx] ?? '';
-    });
-    return rowObj;
+    return out;
   });
 }
 
-function buildSubjectItem(
+function buildSubjectRecord(
   id: string,
   name: string,
   code: string,
-  existingSubjects: SubjectItem[]
-): SubjectItem {
-  const base = existingSubjects[0];
+  existing: Subject[],
+): Subject {
+  const prev = existing[0];
   return {
-    ...(base ?? {}),
     id,
     name,
     code,
-    color: base?.color ?? '#2563eb',
-    category: base?.category ?? 'theory',
-    requiredRoomType: base?.requiredRoomType ?? 'classroom',
-    preferredWindow: base?.preferredWindow ?? 'any',
-  } as SubjectItem;
+    color: prev?.color ?? '#2563eb',
+    category: prev?.category ?? 'theory',
+    requiredRoomType: prev?.requiredRoomType ?? 'classroom',
+    preferredWindow: prev?.preferredWindow ?? 'any',
+  };
 }
 
-export default function App() {
+export default function App(): React.ReactElement {
   const [institution, setInstitution] = useState<Institution>(() => createBlankInstitution());
   const [lockedSlots, setLockedSlots] = useState<TimetableSlot[]>([]);
-  const [notice, setNotice] = useState<string>('');
+  const [statusMessage, setStatusMessage] = useState<string>('');
+  const [validationError, setValidationError] = useState<string>('');
+  const [shakeValidation, setShakeValidation] = useState<boolean>(false);
   const [confirmResetOpen, setConfirmResetOpen] = useState<boolean>(false);
 
-  const [generateWarning, setGenerateWarning] = useState<{
-    title: string;
-    missing: string[];
-    targetTab: 'classes' | 'teachers' | 'subjects';
-  } | null>(null);
-  const [shakeGenerateBtn, setShakeGenerateBtn] = useState<boolean>(false);
+  const [draft, setDraft] = useState<Institution>(() => cloneInstitution(institution));
+  const [isDirty, setIsDirty] = useState<boolean>(false);
 
-  const [actionsDraft, setActionsDraft] = useState<Institution>(() => cloneInstitution(institution));
-  const [hasUnsavedActions, setHasUnsavedActions] = useState<boolean>(false);
+  const [listTab, setListTab] = useState<ListTab>('classes');
+  const [actionTab, setActionTab] = useState<ActionTab>('classes');
+  const [actionMode, setActionMode] = useState<ActionMode>('add');
 
-  const [detailTab, setDetailTab] = useState<'classes' | 'teachers' | 'subjects' | 'days' | 'periods'>('classes');
-  const [actionEntity, setActionEntity] = useState<'classes' | 'teachers' | 'subjects' | 'days' | 'periods'>('teachers');
-  const [actionMode, setActionMode] = useState<'add' | 'remove' | 'edit'>('add');
+  const [selectedTeacherId, setSelectedTeacherId] = useState<string>('');
+  const [classNameInput, setClassNameInput] = useState<string>('');
+  const [teacherNameInput, setTeacherNameInput] = useState<string>('');
+  const [teacherCodeInput, setTeacherCodeInput] = useState<string>('');
+  const [subjectNameInput, setSubjectNameInput] = useState<string>('');
+  const [subjectCodeInput, setSubjectCodeInput] = useState<string>('');
+  const [subjectPeriodsInput, setSubjectPeriodsInput] = useState<string>('');
 
-  const [selectedActionTeacherId, setSelectedActionTeacherId] = useState<string>('');
-
-  const [newClassName, setNewClassName] = useState('');
-  const [newTeacherName, setNewTeacherName] = useState('');
-  const [newTeacherCode, setNewTeacherCode] = useState('');
-  const [newSubjectName, setNewSubjectName] = useState('');
-  const [newSubjectCode, setNewSubjectCode] = useState('');
-  const [newSubjectPeriods, setNewSubjectPeriods] = useState<string>('');
-
-  // Period creation states (including Break support)
-  const [newPeriodLabel, setNewPeriodLabel] = useState('');
-  const [newPeriodStart, setNewPeriodStart] = useState('15:00');
-  const [newPeriodEnd, setNewPeriodEnd] = useState('15:45');
-  const [newPeriodKind, setNewPeriodKind] = useState<'teaching' | 'break'>('teaching');
+  const [newPeriodLabel, setNewPeriodLabel] = useState<string>('');
+  const [newPeriodStart, setNewPeriodStart] = useState<string>('09:00');
+  const [newPeriodEnd, setNewPeriodEnd] = useState<string>('09:45');
+  const [newPeriodKind, setNewPeriodKind] = useState<PeriodKind>('teaching');
 
   const solver = useTimetableSolver();
-  const { progress, result } = solver;
+  const shakeTimerRef = useRef<number | null>(null);
 
-  const teachingPeriods = useMemo(
-    () => institution.config.periods.filter((p) => p.kind === 'teaching'),
-    [institution.config.periods]
+  useEffect(() => {
+    return () => {
+      if (shakeTimerRef.current !== null) {
+        window.clearTimeout(shakeTimerRef.current);
+      }
+    };
+  }, []);
+
+  const triggerShake = useCallback((msg: string): void => {
+    setValidationError(msg);
+    setShakeValidation(false);
+    window.requestAnimationFrame(() => {
+      setShakeValidation(true);
+      if (shakeTimerRef.current !== null) window.clearTimeout(shakeTimerRef.current);
+      shakeTimerRef.current = window.setTimeout(() => {
+        setShakeValidation(false);
+      }, 420);
+    });
+  }, []);
+
+  const teachingPeriodsCount = useMemo(
+    () => institution.config.periods.filter((p) => p.kind === 'teaching').length,
+    [institution.config.periods],
   );
 
   const breakPeriodsCount = useMemo(
     () => institution.config.periods.filter((p) => p.kind === 'break').length,
-    [institution.config.periods]
+    [institution.config.periods],
   );
 
-  const pct =
-    progress && progress.totalSessions > 0
-      ? Math.round((progress.placedSessions / progress.totalSessions) * 100)
-      : 0;
-
-  const getSubjectAllowedPeriods = (inst: Institution, subjectId: string): number => {
-    const match = inst.allocations.find((a) => a.subjectId === subjectId);
-    return clampPeriods(match?.periodsPerWeek, DEFAULT_SUBJECT_PERIODS);
-  };
-
-  const discardUnsavedChanges = (reasonMessage?: string) => {
-    if (hasUnsavedActions) {
-      setActionsDraft(cloneInstitution(institution));
-      setHasUnsavedActions(false);
-      if (reasonMessage) {
-        setNotice(reasonMessage);
+  const discardUnsavedIfAny = useCallback(
+    (note?: string): void => {
+      if (isDirty) {
+        setDraft(cloneInstitution(institution));
+        setIsDirty(false);
+        if (note) setStatusMessage(note);
       }
-    }
+    },
+    [institution, isDirty],
+  );
+
+  const syncDraft = useCallback((next: Institution): void => {
+    setDraft(cloneInstitution(next));
+    setIsDirty(false);
+  }, []);
+
+  const getSubjectPeriodsPerWeek = (inst: Institution, subjectId: string): number => {
+    const found = inst.allocations.find((a) => a.subjectId === subjectId);
+    return clampPeriods(found?.periodsPerWeek, DEFAULT_SUBJECT_PERIODS);
   };
 
-  const syncDraftsFromCommitted = (nextInst: Institution) => {
-    setActionsDraft(cloneInstitution(nextInst));
-    setHasUnsavedActions(false);
-  };
-
-  const handleGenerate = () => {
-    setConfirmResetOpen(false);
-    setNotice('');
-
-    const missing: string[] = [];
-    let firstMissingTab: 'classes' | 'teachers' | 'subjects' = 'classes';
-
-    if (institution.classes.length === 0) {
-      missing.push('Classes');
-      firstMissingTab = 'classes';
-    }
-    if (institution.teachers.length === 0) {
-      missing.push('Teachers');
-      if (missing.length === 1) firstMissingTab = 'teachers';
-    }
-    if (institution.subjects.length === 0) {
-      missing.push('Subjects');
-      if (missing.length === 1) firstMissingTab = 'subjects';
-    }
-
-    if (missing.length > 0) {
-      setGenerateWarning({
-        title: 'Cannot generate timetable yet — required setup data is missing',
-        missing,
-        targetTab: firstMissingTab,
-      });
-      setShakeGenerateBtn(true);
-      setTimeout(() => setShakeGenerateBtn(false), 500);
+  const handleGenerate = (): void => {
+    setValidationError('');
+    if (institution.config.periods.length === 0 || teachingPeriodsCount === 0) {
+      triggerShake('Add at least one teaching period in Actions → Periods and click Save before generating.');
       return;
     }
-
-    setGenerateWarning(null);
-    discardUnsavedChanges('Unsaved changes discarded before generating.');
+    if (institution.classes.length === 0) {
+      triggerShake('Add at least one class before generating a timetable.');
+      return;
+    }
+    if (institution.teachers.length === 0) {
+      triggerShake('Add at least one teacher before generating a timetable.');
+      return;
+    }
+    if (institution.subjects.length === 0) {
+      triggerShake('Add at least one subject before generating a timetable.');
+      return;
+    }
+    setConfirmResetOpen(false);
+    discardUnsavedIfAny('Unsaved changes discarded before generating.');
     solver.start({ institution, lockedSlots });
   };
 
-  const handleQuickJumpToMissingSetup = (tab: 'classes' | 'teachers' | 'subjects') => {
-    setActionEntity(tab);
-    setActionMode('add');
-    setGenerateWarning(null);
-    const el = document.getElementById('actions-section');
-    el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  };
-
-  const handleSaveActions = () => {
-    const reindexed = reindexPeriods(actionsDraft.config.periods);
-    const periodsCount = reindexed.length;
-    const daysCount = actionsDraft.config.workingDays.length;
-    const firstBreakIdx = reindexed.findIndex((p) => p.kind === 'break');
-
+  const handleSaveDraft = (): void => {
+    const pCount = draft.config.periods.length;
+    const dCount = draft.config.workingDays.length;
     const normalized: Institution = {
-      ...cloneInstitution(actionsDraft),
+      ...cloneInstitution(draft),
       config: {
-        ...actionsDraft.config,
-        periods: reindexed,
-        halfDayStartPeriod: firstBreakIdx >= 0 ? firstBreakIdx : Math.floor(periodsCount / 2),
+        ...draft.config,
+        periods: reindexPeriods(draft.config.periods),
+        halfDayStartPeriod: Math.min(draft.config.halfDayStartPeriod ?? 0, pCount),
       },
-      teachers: actionsDraft.teachers.map((t) => ({
+      teachers: draft.teachers.map((t) => ({
         ...t,
-        availability: resizeAvailability(t.availability, daysCount, periodsCount),
+        availability: resizeAvailability(t.availability, dCount, pCount),
       })),
     };
     setInstitution(normalized);
-    syncDraftsFromCommitted(normalized);
-    setGenerateWarning(null);
-    setNotice('Changes saved.');
+    syncDraft(normalized);
+    setValidationError('');
+    setStatusMessage('Changes saved.');
   };
 
-  const handleAddPeriodOrBreak = (e: React.FormEvent) => {
-    e.preventDefault();
-    const teachingCount = actionsDraft.config.periods.filter((p) => p.kind === 'teaching').length;
-    const defaultLabel =
-      newPeriodKind === 'break'
-        ? 'Break'
-        : `P${teachingCount + 1}`;
-    const label = newPeriodLabel.trim() || defaultLabel;
-
-    setActionsDraft((prev) => {
-      const nextPeriods = reindexPeriods([
-        ...prev.config.periods,
-        {
-          index: prev.config.periods.length,
-          label,
-          startTime: newPeriodStart || '09:00',
-          endTime: newPeriodEnd || '09:45',
-          kind: newPeriodKind,
-        },
-      ]);
-      return {
-        ...prev,
-        config: {
-          ...prev.config,
-          periods: nextPeriods,
-        },
-      };
-    });
-
+  const handleConfirmReset = (): void => {
+    const fresh = createBlankInstitution();
+    setInstitution(fresh);
+    setLockedSlots([]);
+    syncDraft(fresh);
+    setSelectedTeacherId('');
+    setClassNameInput('');
+    setTeacherNameInput('');
+    setTeacherCodeInput('');
+    setSubjectNameInput('');
+    setSubjectCodeInput('');
+    setSubjectPeriodsInput('');
     setNewPeriodLabel('');
-    setHasUnsavedActions(true);
-    setNotice(
-      `Added ${newPeriodKind === 'break' ? 'Break' : 'Period'} "${label}" (${newPeriodStart} – ${newPeriodEnd}). Click Save to apply.`
-    );
+    setValidationError('');
+    setConfirmResetOpen(false);
+    solver.reset();
+    setStatusMessage('Workspace reset to empty state (0 periods, 0 classes, 0 teachers, 0 subjects).');
   };
 
-  const handleUpdatePeriodField = (
-    periodIdx: number,
-    patch: Partial<PeriodDefinition>
-  ) => {
-    setActionsDraft((prev) => ({
-      ...prev,
-      config: {
-        ...prev.config,
-        periods: prev.config.periods.map((p, idx) =>
-          idx === periodIdx ? { ...p, ...patch } : p
-        ),
-      },
-    }));
-    setHasUnsavedActions(true);
-  };
-
-  const handleRemovePeriod = (periodIdx: number) => {
-    setActionsDraft((prev) => {
-      const target = prev.config.periods[periodIdx];
-      if (!target) return prev;
-      const remainingTeaching = prev.config.periods.filter(
-        (p, idx) => idx !== periodIdx && p.kind === 'teaching'
-      );
-      if (target.kind === 'teaching' && remainingTeaching.length === 0) {
-        setNotice('At least one teaching period must remain.');
-        return prev;
-      }
-      const nextPeriods = reindexPeriods(
-        prev.config.periods.filter((_, idx) => idx !== periodIdx)
-      );
-      return {
-        ...prev,
-        config: {
-          ...prev.config,
-          periods: nextPeriods,
-        },
-      };
-    });
-    setHasUnsavedActions(true);
-  };
-
-  const activeActionTeacher = useMemo(
-    () =>
-      actionsDraft.teachers.find((t) => t.id === selectedActionTeacherId) ??
-      actionsDraft.teachers[0] ??
-      null,
-    [actionsDraft.teachers, selectedActionTeacherId]
-  );
-
-  const getAssignedTeacherForClassSubject = (classId: string, subjectId: string): Teacher | null => {
-    const matchingAlloc = actionsDraft.allocations.find(
-      (a) => a.subjectId === subjectId && a.target.classIds.includes(classId)
-    );
-    if (!matchingAlloc || matchingAlloc.teacherIds.length === 0) return null;
-    const tid = matchingAlloc.teacherIds[0];
-    return actionsDraft.teachers.find((t) => t.id === tid) ?? null;
-  };
-
-  const handleToggleClassSubjectForTeacher = (
-    teacherId: string,
+  const createAutoAllocationsForClass = (
     classId: string,
-    subjectId: string
-  ) => {
-    const currentOwner = getAssignedTeacherForClassSubject(classId, subjectId);
-
-    if (currentOwner && currentOwner.id !== teacherId) {
-      const clsName = actionsDraft.classes.find((c) => c.id === classId)?.name ?? 'Class';
-      const subName = actionsDraft.subjects.find((s) => s.id === subjectId)?.name ?? 'Subject';
-      setNotice(
-        `"${subName}" in "${clsName}" is already assigned to ${currentOwner.name} (${currentOwner.code}). Another teacher cannot select it.`
-      );
-      return;
-    }
-
-    const subjectPeriods = getSubjectAllowedPeriods(actionsDraft, subjectId);
-
-    setActionsDraft((prev) => {
-      const alreadyMine = prev.allocations.some(
-        (a) =>
-          a.subjectId === subjectId &&
-          a.target.classIds.includes(classId) &&
-          a.teacherIds.includes(teacherId)
-      );
-
-      let nextAllocations: LessonAllocation[];
-      if (alreadyMine) {
-        nextAllocations = prev.allocations
-          .map((a) => {
-            if (a.subjectId === subjectId && a.target.classIds.includes(classId)) {
-              const remainingTeachers = a.teacherIds.filter((id) => id !== teacherId);
-              if (a.target.classIds.length === 1) {
-                return remainingTeachers.length > 0 ? { ...a, teacherIds: remainingTeachers } : null;
-              }
-              return {
-                ...a,
-                target: {
-                  ...a.target,
-                  classIds: a.target.classIds.filter((cid) => cid !== classId),
-                },
-              };
-            }
-            return a;
-          })
-          .filter((a): a is LessonAllocation => a !== null);
-      } else {
-        const singleClassAllocIndex = prev.allocations.findIndex(
-          (a) =>
-            a.subjectId === subjectId &&
-            a.target.classIds.length === 1 &&
-            a.target.classIds[0] === classId
-        );
-
-        if (singleClassAllocIndex >= 0) {
-          nextAllocations = prev.allocations.map((a, idx) =>
-            idx === singleClassAllocIndex
-              ? { ...a, teacherIds: [teacherId], periodsPerWeek: subjectPeriods }
-              : a
-          );
-        } else {
-          nextAllocations = prev.allocations.map((a) => {
-            if (a.subjectId === subjectId && a.target.classIds.includes(classId)) {
-              return {
-                ...a,
-                target: {
-                  ...a.target,
-                  classIds: a.target.classIds.filter((cid) => cid !== classId),
-                },
-              };
-            }
-            return a;
-          });
-
-          nextAllocations.push({
-            id: `alloc_${classId}_${subjectId}_${teacherId}_${Date.now()}`,
-            subjectId,
-            teacherIds: [teacherId],
-            target: { classIds: [classId], subBatchIds: [] },
-            periodsPerWeek: subjectPeriods,
-            blockSize: 1 as BlockSize,
-          });
-        }
-      }
-
-      const teacherAssignedSubjIds = Array.from(
-        new Set(
-          nextAllocations
-            .filter((a) => a.teacherIds.includes(teacherId))
-            .map((a) => a.subjectId)
-        )
-      );
-
-      const nextTeachers = prev.teachers.map((t) =>
-        t.id === teacherId ? { ...t, subjectIds: teacherAssignedSubjIds } : t
-      );
-
-      return {
-        ...prev,
-        teachers: nextTeachers,
-        allocations: nextAllocations,
-      };
-    });
-    setHasUnsavedActions(true);
-  };
-
-  const buildClassAllocations = (
-    classId: string,
-    subjectsList: Institution['subjects'],
-    teachersList: Institution['teachers'],
-    classIndexOffset: number,
-    existingAllocations: LessonAllocation[] = []
+    subjects: Subject[],
+    teachers: Teacher[],
+    classIndex: number,
+    existingAllocations: LessonAllocation[],
   ): LessonAllocation[] => {
-    return subjectsList.flatMap((subj, idx) => {
-      const matchingTeacher =
-        teachersList.find((t) => t.subjectIds.includes(subj.id)) ??
-        teachersList[(idx + classIndexOffset) % Math.max(1, teachersList.length)];
-      if (!matchingTeacher) return [];
-      const existingPeriods = existingAllocations.find((a) => a.subjectId === subj.id)?.periodsPerWeek;
+    if (teachers.length === 0) return [];
+    return subjects.flatMap((sub, idx) => {
+      const matchedTeacher =
+        teachers.find((t) => t.subjectIds.includes(sub.id)) ??
+        teachers[(idx + classIndex) % teachers.length];
+      if (!matchedTeacher) return [];
+      const existingPeriods = existingAllocations.find((a) => a.subjectId === sub.id)?.periodsPerWeek;
       return [
         {
-          id: `alloc_${classId}_${subj.id}_${Math.random().toString(36).slice(2, 6)}`,
-          subjectId: subj.id,
-          teacherIds: [matchingTeacher.id],
+          id: `alloc_${classId}_${sub.id}_${Math.random().toString(36).slice(2, 6)}`,
+          subjectId: sub.id,
+          teacherIds: [matchedTeacher.id],
           target: { classIds: [classId], subBatchIds: [] },
           periodsPerWeek: clampPeriods(existingPeriods, DEFAULT_SUBJECT_PERIODS),
-          blockSize: 1 as BlockSize,
+          blockSize: 1,
         },
       ];
     });
   };
 
-  const handleAddClass = (e: React.FormEvent) => {
-    e.preventDefault();
-    const trimmed = newClassName.trim();
-    if (!trimmed) return;
-    const id = `cls_${Date.now()}`;
-    const defaultRoomId = actionsDraft.rooms.find((r) => r.type === 'classroom')?.id;
+  const upsertSubjectAllocation = (
+    allocations: LessonAllocation[],
+    subjectId: string,
+    periodsPerWeek: number,
+    classes: ClassGroup[],
+    teachers: Teacher[],
+  ): LessonAllocation[] => {
+    const clamped = clampPeriods(periodsPerWeek, DEFAULT_SUBJECT_PERIODS);
+    if (allocations.some((a) => a.subjectId === subjectId)) {
+      return allocations.map((a) =>
+        a.subjectId === subjectId ? { ...a, periodsPerWeek: clamped } : a,
+      );
+    }
+    const firstTeacher = teachers[0]?.id;
+    const firstClass = classes[0]?.id;
+    if (!firstTeacher || !firstClass) return allocations;
+    return [
+      ...allocations,
+      {
+        id: `alloc_sub_${subjectId}_${Date.now()}`,
+        subjectId,
+        teacherIds: [firstTeacher],
+        target: { classIds: [firstClass], subBatchIds: [] },
+        periodsPerWeek: clamped,
+        blockSize: 1,
+      },
+    ];
+  };
 
-    setActionsDraft((prev) => {
-      const autoAllocs = buildClassAllocations(
+  const handleAddClass = (e: React.FormEvent): void => {
+    e.preventDefault();
+    const trimmed = classNameInput.trim();
+    if (!trimmed) {
+      triggerShake('Please enter a class name.');
+      return;
+    }
+    const id = `cls_${Date.now()}`;
+    const defaultRoomId = draft.rooms.find((r) => r.type === 'classroom')?.id;
+    setDraft((prev) => {
+      const createdAllocs = createAutoAllocationsForClass(
         id,
         prev.subjects,
         prev.teachers,
         prev.classes.length,
-        prev.allocations
+        prev.allocations,
       );
       return {
         ...prev,
         classes: [
           ...prev.classes,
-          { id, name: trimmed, level: 10, studentCount: 0, homeRoomId: defaultRoomId },
+          { id, name: trimmed, level: 1, studentCount: 0, homeRoomId: defaultRoomId },
         ],
-        allocations: [...prev.allocations, ...autoAllocs],
+        allocations: [...prev.allocations, ...createdAllocs],
       };
     });
-    setNewClassName('');
-    setHasUnsavedActions(true);
-    setNotice(`Added class "${trimmed}" (click Save to keep).`);
+    setClassNameInput('');
+    setIsDirty(true);
+    setStatusMessage(`Added class "${trimmed}" (click Save to keep).`);
   };
 
-  const handleUploadClassesFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleImportClasses = async (e: React.ChangeEvent<HTMLInputElement>): Promise<void> => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-    const rows = await parseSpreadsheetRows(file);
+    const rows = parseSpreadsheetRows(await file.arrayBuffer());
     const names = rows
       .map((r) => r.name || r.class || r.classname || r['class name'] || '')
       .map((s) => s.trim())
       .filter(Boolean);
     if (!names.length) {
-      setNotice('No valid class names found in file.');
+      triggerShake('No valid class names found in file.');
       return;
     }
-    const defaultRoomId = actionsDraft.rooms.find((r) => r.type === 'classroom')?.id;
-    setActionsDraft((prev) => {
-      const added = names.map((name, idx) => ({
+    const defaultRoomId = draft.rooms.find((r) => r.type === 'classroom')?.id;
+    setDraft((prev) => {
+      const added: ClassGroup[] = names.map((n, idx) => ({
         id: `cls_${Date.now()}_${idx}`,
-        name,
-        level: 10,
+        name: n,
+        level: 1,
         studentCount: 0,
         homeRoomId: defaultRoomId,
       }));
       const allocs = added.flatMap((c, idx) =>
-        buildClassAllocations(
+        createAutoAllocationsForClass(
           c.id,
           prev.subjects,
           prev.teachers,
           prev.classes.length + idx,
-          prev.allocations
-        )
+          prev.allocations,
+        ),
       );
       return {
         ...prev,
@@ -1028,60 +672,42 @@ export default function App() {
         allocations: [...prev.allocations, ...allocs],
       };
     });
-    setHasUnsavedActions(true);
-    setNotice(`Imported ${names.length} classes from ${file.name} (click Save to keep).`);
+    setIsDirty(true);
+    setStatusMessage(`Imported ${names.length} classes from ${file.name} (click Save to keep).`);
   };
 
-  const handleEditClass = (classId: string, name: string) => {
-    setActionsDraft((prev) => ({
-      ...prev,
-      classes: prev.classes.map((c) => (c.id === classId ? { ...c, name } : c)),
-    }));
-    setHasUnsavedActions(true);
-  };
-
-  const handleRemoveClass = (classId: string) => {
-    setActionsDraft((prev) => ({
-      ...prev,
-      classes: prev.classes.filter((c) => c.id !== classId),
-      allocations: prev.allocations.filter((a) => !a.target.classIds.includes(classId)),
-    }));
-    setHasUnsavedActions(true);
-  };
-
-  const handleAddTeacher = (e: React.FormEvent) => {
+  const handleAddTeacher = (e: React.FormEvent): void => {
     e.preventDefault();
-    const name = newTeacherName.trim();
-    if (!name) return;
-    const code = (newTeacherCode.trim() || name.slice(0, 3)).toUpperCase();
-    const created: Teacher = {
+    const trimmed = teacherNameInput.trim();
+    if (!trimmed) {
+      triggerShake('Please enter a teacher name.');
+      return;
+    }
+    const code = (teacherCodeInput.trim() || trimmed.slice(0, 3)).toUpperCase();
+    const teacher: Teacher = {
       id: `tch_${Date.now()}`,
-      name,
+      name: trimmed,
       code,
       subjectIds: [],
-      maxPeriodsPerDay: 5,
-      maxPeriodsPerWeek: 20,
-      maxConsecutivePeriods: 2,
-      availability: makeAvailability(
-        actionsDraft.config.workingDays.length,
-        actionsDraft.config.periods.length,
-        true
-      ),
+      maxPeriodsPerDay: 6,
+      maxPeriodsPerWeek: 30,
+      maxConsecutivePeriods: 3,
+      availability: makeAvailability(draft.config.workingDays.length, draft.config.periods.length, true),
     };
-    setActionsDraft((prev) => ({ ...prev, teachers: [...prev.teachers, created] }));
-    setSelectedActionTeacherId(created.id);
-    setNewTeacherName('');
-    setNewTeacherCode('');
-    setHasUnsavedActions(true);
-    setNotice(`Added teacher "${name}" (click Save to keep).`);
+    setDraft((prev) => ({ ...prev, teachers: [...prev.teachers, teacher] }));
+    setSelectedTeacherId(teacher.id);
+    setTeacherNameInput('');
+    setTeacherCodeInput('');
+    setIsDirty(true);
+    setStatusMessage(`Added teacher "${trimmed}" (click Save to keep).`);
   };
 
-  const handleUploadTeachersFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleImportTeachers = async (e: React.ChangeEvent<HTMLInputElement>): Promise<void> => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-    const rows = await parseSpreadsheetRows(file);
-    const parsed: Teacher[] = rows
+    const rows = parseSpreadsheetRows(await file.arrayBuffer());
+    const added: Teacher[] = rows
       .map((r, idx) => {
         const name = (r.name || r.teacher || r.teachername || r['teacher name'] || '').trim();
         if (!name) return null;
@@ -1091,382 +717,241 @@ export default function App() {
           name,
           code,
           subjectIds: [],
-          maxPeriodsPerDay: 5,
-          maxPeriodsPerWeek: 20,
-          maxConsecutivePeriods: 2,
-          availability: makeAvailability(
-            actionsDraft.config.workingDays.length,
-            actionsDraft.config.periods.length,
-            true
-          ),
+          maxPeriodsPerDay: 6,
+          maxPeriodsPerWeek: 30,
+          maxConsecutivePeriods: 3,
+          availability: makeAvailability(draft.config.workingDays.length, draft.config.periods.length, true),
         };
       })
       .filter((t): t is Teacher => t !== null);
-    if (!parsed.length) {
-      setNotice('No valid teacher names found in file.');
+    if (!added.length) {
+      triggerShake('No valid teacher names found in file.');
       return;
     }
-    setActionsDraft((prev) => ({ ...prev, teachers: [...prev.teachers, ...parsed] }));
-    setSelectedActionTeacherId((curr) => curr || parsed[0].id);
-    setHasUnsavedActions(true);
-    setNotice(`Imported ${parsed.length} teachers from ${file.name} (click Save to keep).`);
+    setDraft((prev) => ({ ...prev, teachers: [...prev.teachers, ...added] }));
+    setSelectedTeacherId((prev) => prev || added[0].id);
+    setIsDirty(true);
+    setStatusMessage(`Imported ${added.length} teachers from ${file.name} (click Save to keep).`);
   };
 
-  const handleEditTeacher = (teacherId: string, name: string, code: string) => {
-    setActionsDraft((prev) => ({
-      ...prev,
-      teachers: prev.teachers.map((t) =>
-        t.id === teacherId ? { ...t, name, code: code.toUpperCase() } : t
-      ),
-    }));
-    setHasUnsavedActions(true);
-  };
-
-  const handleRemoveTeacher = (teacherId: string) => {
-    setActionsDraft((prev) => {
-      const remaining = prev.teachers.filter((t) => t.id !== teacherId);
-      if (selectedActionTeacherId === teacherId) {
-        setSelectedActionTeacherId(remaining[0]?.id ?? '');
-      }
-      return {
-        ...prev,
-        teachers: remaining,
-        allocations: prev.allocations.map((a) => ({
-          ...a,
-          teacherIds: a.teacherIds.filter((id) => id !== teacherId),
-        })),
-      };
-    });
-    setHasUnsavedActions(true);
-  };
-
-  const ensureSubjectAllocations = (
-    allocations: LessonAllocation[],
-    subjectId: string,
-    periodsPerWeek: number,
-    classesList: Institution['classes'],
-    teachersList: Institution['teachers']
-  ): LessonAllocation[] => {
-    const safePeriods = clampPeriods(periodsPerWeek, DEFAULT_SUBJECT_PERIODS);
-    const hasAlloc = allocations.some((a) => a.subjectId === subjectId);
-
-    if (hasAlloc) {
-      return allocations.map((a) =>
-        a.subjectId === subjectId ? { ...a, periodsPerWeek: safePeriods } : a
-      );
-    }
-
-    const fallbackTeacherId = teachersList[0]?.id;
-    const fallbackClassId = classesList[0]?.id;
-    if (!fallbackTeacherId || !fallbackClassId) {
-      return allocations;
-    }
-
-    return [
-      ...allocations,
-      {
-        id: `alloc_sub_${subjectId}_${Date.now()}`,
-        subjectId,
-        teacherIds: [fallbackTeacherId],
-        target: { classIds: [fallbackClassId], subBatchIds: [] },
-        periodsPerWeek: safePeriods,
-        blockSize: 1 as BlockSize,
-      },
-    ];
-  };
-
-  const handleAddSubject = (e: React.FormEvent) => {
+  const handleAddSubject = (e: React.FormEvent): void => {
     e.preventDefault();
-    const name = newSubjectName.trim();
-    if (!name) return;
-    const code = (newSubjectCode.trim() || name.slice(0, 3)).toUpperCase();
-    const hasCustomPeriods = newSubjectPeriods.trim() !== '';
-    const allowedPeriods = clampPeriods(newSubjectPeriods, DEFAULT_SUBJECT_PERIODS);
-    const subjId = `sub_${Date.now()}`;
-
-    setActionsDraft((prev) => ({
+    const trimmed = subjectNameInput.trim();
+    if (!trimmed) {
+      triggerShake('Please enter a subject name.');
+      return;
+    }
+    const code = (subjectCodeInput.trim() || trimmed.slice(0, 3)).toUpperCase();
+    const hasCustomPeriods = subjectPeriodsInput.trim() !== '';
+    const periodsVal = clampPeriods(subjectPeriodsInput, DEFAULT_SUBJECT_PERIODS);
+    const subId = `sub_${Date.now()}`;
+    setDraft((prev) => ({
       ...prev,
-      subjects: [...prev.subjects, buildSubjectItem(subjId, name, code, prev.subjects)],
-      allocations: ensureSubjectAllocations(
+      subjects: [...prev.subjects, buildSubjectRecord(subId, trimmed, code, prev.subjects)],
+      allocations: upsertSubjectAllocation(
         prev.allocations,
-        subjId,
-        allowedPeriods,
+        subId,
+        periodsVal,
         prev.classes,
-        prev.teachers
+        prev.teachers,
       ),
     }));
-
-    setNewSubjectName('');
-    setNewSubjectCode('');
-    setNewSubjectPeriods('');
-    setHasUnsavedActions(true);
-    setNotice(
+    setSubjectNameInput('');
+    setSubjectCodeInput('');
+    setSubjectPeriodsInput('');
+    setIsDirty(true);
+    setStatusMessage(
       hasCustomPeriods
-        ? `Added subject "${name}" (${code}) with ${allowedPeriods} periods/wk (click Save to keep).`
-        : `Added subject "${name}" (${code}) with default ${allowedPeriods} periods/wk — you can edit periods anytime (click Save to keep).`
+        ? `Added subject "${trimmed}" (${code}) with ${periodsVal} periods/wk (click Save to keep).`
+        : `Added subject "${trimmed}" (${code}) with ${periodsVal} periods/wk (click Save to keep).`,
     );
   };
 
-  const handleUploadSubjectsFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleImportSubjects = async (e: React.ChangeEvent<HTMLInputElement>): Promise<void> => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-    const rows = await parseSpreadsheetRows(file);
-    const parsedSubjects: SubjectItem[] = [];
-    const parsedPeriodsMap = new Map<string, number>();
-
+    const rows = parseSpreadsheetRows(await file.arrayBuffer());
+    const added: Subject[] = [];
+    const periodMap = new Map<string, number>();
     rows.forEach((r, idx) => {
       const name = (r.name || r.subject || r.subjectname || r['subject name'] || '').trim();
       if (!name) return;
       const code = (r.code || name.slice(0, 3)).trim().toUpperCase();
-      const rawPrd =
-        r.periods ||
-        r.periodsperweek ||
-        r.periods_per_week ||
-        r['max periods'] ||
-        r.maxweek ||
-        '';
-      const subId = `sub_${Date.now()}_${idx}`;
-      parsedSubjects.push(buildSubjectItem(subId, name, code, actionsDraft.subjects));
-      parsedPeriodsMap.set(subId, clampPeriods(rawPrd, DEFAULT_SUBJECT_PERIODS));
+      const rawPeriods =
+        r.periods || r.periodsperweek || r.periods_per_week || r['max periods'] || r.maxweek || '';
+      const id = `sub_${Date.now()}_${idx}`;
+      added.push(buildSubjectRecord(id, name, code, draft.subjects));
+      periodMap.set(id, clampPeriods(rawPeriods, DEFAULT_SUBJECT_PERIODS));
     });
-
-    if (!parsedSubjects.length) {
-      setNotice('No valid subjects found in file.');
+    if (!added.length) {
+      triggerShake('No valid subjects found in file.');
       return;
     }
-
-    setActionsDraft((prev) => {
+    setDraft((prev) => {
       let nextAllocs = [...prev.allocations];
-      for (const s of parsedSubjects) {
-        const prd = parsedPeriodsMap.get(s.id) ?? DEFAULT_SUBJECT_PERIODS;
-        nextAllocs = ensureSubjectAllocations(
+      for (const s of added) {
+        nextAllocs = upsertSubjectAllocation(
           nextAllocs,
           s.id,
-          prd,
+          periodMap.get(s.id) ?? DEFAULT_SUBJECT_PERIODS,
           prev.classes,
-          prev.teachers
+          prev.teachers,
         );
       }
       return {
         ...prev,
-        subjects: [...prev.subjects, ...parsedSubjects],
+        subjects: [...prev.subjects, ...added],
         allocations: nextAllocs,
       };
     });
-    setHasUnsavedActions(true);
-    setNotice(`Imported ${parsedSubjects.length} subjects from ${file.name} (click Save to keep).`);
+    setIsDirty(true);
+    setStatusMessage(`Imported ${added.length} subjects from ${file.name} (click Save to keep).`);
   };
 
-  const handleEditSubject = (subjectId: string, name: string, code: string) => {
-    setActionsDraft((prev) => ({
-      ...prev,
-      subjects: prev.subjects.map((s) =>
-        s.id === subjectId ? { ...s, name, code: code.toUpperCase() } : s
-      ),
-    }));
-    setHasUnsavedActions(true);
-  };
-
-  const handleEditSubjectAllowedPeriods = (subjectId: string, nextPeriods: number) => {
-    const safePeriods = clampPeriods(nextPeriods, DEFAULT_SUBJECT_PERIODS);
-    setActionsDraft((prev) => ({
-      ...prev,
-      allocations: ensureSubjectAllocations(
-        prev.allocations,
-        subjectId,
-        safePeriods,
-        prev.classes,
-        prev.teachers
-      ),
-    }));
-    setHasUnsavedActions(true);
-  };
-
-  const handleRemoveSubject = (subjectId: string) => {
-    setActionsDraft((prev) => ({
-      ...prev,
-      subjects: prev.subjects.filter((s) => s.id !== subjectId),
-      allocations: prev.allocations.filter((a) => a.subjectId !== subjectId),
-      teachers: prev.teachers.map((t) => ({
-        ...t,
-        subjectIds: t.subjectIds.filter((id) => id !== subjectId),
-      })),
-    }));
-    setHasUnsavedActions(true);
-  };
-
-  const handleToggleWorkingDay = (dayName: string) => {
-    setActionsDraft((prev) => {
-      const exists = prev.config.workingDays.includes(dayName);
-      if (exists && prev.config.workingDays.length <= 1) {
-        setNotice('At least one working day must remain active.');
-        return prev;
-      }
-      const nextDays = exists
-        ? prev.config.workingDays.filter((d) => d !== dayName)
-        : ALL_WEEK_DAYS.filter((d) => prev.config.workingDays.includes(d) || d === dayName);
-
-      const periodsCount = prev.config.periods.length;
+  const handleAddPeriod = (e: React.FormEvent): void => {
+    e.preventDefault();
+    const fallbackLabel =
+      newPeriodKind === 'break'
+        ? 'Break'
+        : `P${draft.config.periods.filter((p) => p.kind === 'teaching').length + 1}`;
+    const label = newPeriodLabel.trim() || fallbackLabel;
+    const nextPeriod: PeriodDefinition = {
+      index: draft.config.periods.length,
+      label,
+      startTime: newPeriodStart || '09:00',
+      endTime: newPeriodEnd || '09:45',
+      kind: newPeriodKind,
+    };
+    setDraft((prev) => {
+      const updated = reindexPeriods([...prev.config.periods, nextPeriod]);
       return {
         ...prev,
-        config: {
-          ...prev.config,
-          workingDays: [...nextDays],
-        },
+        config: { ...prev.config, periods: updated },
         teachers: prev.teachers.map((t) => ({
           ...t,
-          availability: resizeAvailability(t.availability, nextDays.length, periodsCount),
+          availability: resizeAvailability(
+            t.availability,
+            prev.config.workingDays.length,
+            updated.length,
+          ),
         })),
       };
     });
-    setHasUnsavedActions(true);
+    setNewPeriodLabel('');
+    setIsDirty(true);
+    setStatusMessage(`Added "${label}" (${newPeriodKind}) — click Save to keep.`);
   };
 
-  const handleRequestReset = () => {
-    setConfirmResetOpen(true);
+  const handleRemovePeriod = (indexToRemove: number): void => {
+    const target = draft.config.periods[indexToRemove];
+    if (!target) return;
+    const remainingTeaching = draft.config.periods.filter(
+      (p, idx) => idx !== indexToRemove && p.kind === 'teaching',
+    ).length;
+    if (target.kind === 'teaching' && remainingTeaching === 0 && draft.config.periods.length > 1) {
+      triggerShake('At least one teaching period must remain when periods are present.');
+      return;
+    }
+    setDraft((prev) => {
+      const updated = reindexPeriods(prev.config.periods.filter((_, idx) => idx !== indexToRemove));
+      return {
+        ...prev,
+        config: { ...prev.config, periods: updated },
+        teachers: prev.teachers.map((t) => ({
+          ...t,
+          availability: resizeAvailability(
+            t.availability,
+            prev.config.workingDays.length,
+            updated.length,
+          ),
+        })),
+      };
+    });
+    setIsDirty(true);
+    setStatusMessage(`Removed "${target.label}" (click Save to keep).`);
   };
 
-  const handleCancelReset = () => {
-    setConfirmResetOpen(false);
+  const handleToggleDay = (day: DayOfWeek): void => {
+    setDraft((prev) => {
+      const exists = prev.config.workingDays.includes(day);
+      if (exists && prev.config.workingDays.length <= 1) {
+        triggerShake('At least one working day must remain active.');
+        return prev;
+      }
+      const nextDays = exists
+        ? prev.config.workingDays.filter((d) => d !== day)
+        : ALL_DAYS.filter((d) => prev.config.workingDays.includes(d) || d === day);
+      return {
+        ...prev,
+        config: { ...prev.config, workingDays: nextDays },
+        teachers: prev.teachers.map((t) => ({
+          ...t,
+          availability: resizeAvailability(
+            t.availability,
+            nextDays.length,
+            prev.config.periods.length,
+          ),
+        })),
+      };
+    });
+    setIsDirty(true);
   };
 
-  const handleConfirmReset = () => {
-    const blank = createBlankInstitution();
-    setInstitution(blank);
-    setLockedSlots([]);
-    syncDraftsFromCommitted(blank);
-    setSelectedActionTeacherId('');
-    setNewClassName('');
-    setNewTeacherName('');
-    setNewTeacherCode('');
-    setNewSubjectName('');
-    setNewSubjectCode('');
-    setNewSubjectPeriods('');
-    setGenerateWarning(null);
-    setConfirmResetOpen(false);
-    setNotice('All entered details have been cleared.');
-  };
+  const activeTeacher = useMemo(
+    () => draft.teachers.find((t) => t.id === selectedTeacherId) ?? draft.teachers[0] ?? null,
+    [draft.teachers, selectedTeacherId],
+  );
+
+  const slotsByDayPeriod = useMemo(() => {
+    const map = new Map<string, TimetableSlot[]>();
+    for (const slot of solver.result?.slots ?? []) {
+      const key = `${slot.dayIndex}:${slot.periodIndex}`;
+      const arr = map.get(key) ?? [];
+      arr.push(slot);
+      map.set(key, arr);
+    }
+    return map;
+  }, [solver.result]);
 
   return (
     <main className="planner-shell">
-      <style>{LAYOUT_STYLES}</style>
+      <style>{PLANNER_STYLES}</style>
 
       <header className="planner-section">
-        <div className="section-header-bar" style={{ borderBottom: 'none', marginBottom: 0, paddingBottom: 0 }}>
+        <div
+          className="section-header-bar"
+          style={{ borderBottom: 'none', marginBottom: 0, paddingBottom: 0 }}
+        >
           <div>
             <h1 style={{ margin: 0, fontSize: 24, fontWeight: 800 }}>Timetable Planner</h1>
             <p style={{ margin: '4px 0 0', fontSize: 12, color: '#475569' }}>
-              {institution.name} · {institution.config.workingDays.length} Working Days ({institution.config.workingDays.join(', ')}) ·{' '}
-              {institution.classes.length} Classes · {institution.teachers.length} Teachers ·{' '}
-              {institution.subjects.length} Subjects · {teachingPeriods.length} Teaching Periods
-              {breakPeriodsCount > 0 ? ` · ${breakPeriodsCount} Break` : ''}
+              {institution.name} · {institution.config.workingDays.length} Working Days (
+              {institution.config.workingDays.join(', ')}) · {institution.classes.length} Classes ·{' '}
+              {institution.teachers.length} Teachers · {institution.subjects.length} Subjects ·{' '}
+              {teachingPeriodsCount} Teaching Periods · {breakPeriodsCount} Breaks
             </p>
           </div>
-
           <div className="tab-row">
-            {!solver.isRunning ? (
-              <button
-                type="button"
-                onClick={handleGenerate}
-                className={`btn-tab active ${shakeGenerateBtn ? 'btn-shake' : ''}`}
-              >
-                Generate
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => {
-                  const s = solver as unknown as { cancel?: () => void; stop?: () => void };
-                  s.cancel?.() ?? s.stop?.();
-                }}
-                className="btn-remove-item"
-              >
+            {solver.isRunning ? (
+              <button type="button" onClick={solver.cancel} className="btn-remove-item">
                 Stop
               </button>
+            ) : (
+              <button type="button" onClick={handleGenerate} className="btn-tab active">
+                Generate
+              </button>
             )}
-            <button type="button" onClick={handleRequestReset} className="btn-tab">
+            <button
+              type="button"
+              onClick={() => setConfirmResetOpen(true)}
+              className="btn-tab"
+            >
               Reset
             </button>
           </div>
         </div>
       </header>
-
-      {generateWarning && (
-        <div className="validation-alert-box" role="alert">
-          <div style={{ display: 'flex', alignItems: 'flex-start', gap: 12 }}>
-            <span
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                width: 26,
-                height: 26,
-                borderRadius: '50%',
-                background: '#f59e0b',
-                color: '#ffffff',
-                fontWeight: 800,
-                fontSize: 14,
-                flexShrink: 0,
-                marginTop: 1,
-              }}
-            >
-              !
-            </span>
-            <div>
-              <div style={{ fontWeight: 700, fontSize: 14, marginBottom: 4 }}>
-                {generateWarning.title}
-              </div>
-              <div style={{ fontSize: 13, marginBottom: 10 }}>
-                Please add at least one item in:{' '}
-                <strong>{generateWarning.missing.join(', ')}</strong>, and click <strong>Save</strong> before generating.
-              </div>
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-                {generateWarning.missing.map((item) => {
-                  const tabKey =
-                    item === 'Classes' ? 'classes' : item === 'Teachers' ? 'teachers' : 'subjects';
-                  return (
-                    <button
-                      key={item}
-                      type="button"
-                      onClick={() => handleQuickJumpToMissingSetup(tabKey)}
-                      style={{
-                        padding: '5px 11px',
-                        fontSize: 12,
-                        fontWeight: 700,
-                        borderRadius: 6,
-                        border: '1px solid #d97706',
-                        background: '#ffffff',
-                        color: '#92400e',
-                        cursor: 'pointer',
-                      }}
-                    >
-                      + Add {item}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => setGenerateWarning(null)}
-            aria-label="Dismiss warning"
-            style={{
-              background: 'transparent',
-              border: 'none',
-              color: '#92400e',
-              fontWeight: 700,
-              fontSize: 16,
-              cursor: 'pointer',
-              padding: '2px 6px',
-            }}
-          >
-            ✕
-          </button>
-        </div>
-      )}
 
       {confirmResetOpen && (
         <div className="confirm-reset-box" role="alertdialog" aria-label="Confirm Reset">
@@ -1474,32 +959,35 @@ export default function App() {
             Are you sure you want to clear all entered details? This action cannot be undone.
           </span>
           <div className="tab-row">
-            <button type="button" onClick={handleConfirmReset} className="btn-mode active-remove">
+            <button
+              type="button"
+              onClick={handleConfirmReset}
+              className="btn-mode active-remove"
+            >
               Confirm Reset
             </button>
-            <button type="button" onClick={handleCancelReset} className="btn-tab">
+            <button
+              type="button"
+              onClick={() => setConfirmResetOpen(false)}
+              className="btn-tab"
+            >
               Cancel
             </button>
           </div>
         </div>
       )}
 
-      {notice && (
+      {validationError && (
         <div
-          className="reveal-panel"
-          style={{
-            padding: '10px 14px',
-            marginBottom: 18,
-            borderRadius: 8,
-            border: '1px solid #86efac',
-            background: '#f0fdf4',
-            color: '#166534',
-            fontSize: 13,
-            fontWeight: 500,
-          }}
+          role="alert"
+          className={`alert-error ${shakeValidation ? 'shake-alert' : ''}`}
         >
-          {notice}
+          {validationError}
         </div>
+      )}
+
+      {statusMessage && !validationError && (
+        <div className="alert-info">{statusMessage}</div>
       )}
 
       <section className="planner-section">
@@ -1514,23 +1002,23 @@ export default function App() {
                 { id: 'days', label: 'Days' },
                 { id: 'periods', label: 'Periods' },
               ] as const
-            ).map((item) => (
+            ).map((t) => (
               <button
-                key={item.id}
+                key={t.id}
                 type="button"
                 onClick={() => {
-                  discardUnsavedChanges('Unsaved changes discarded because you switched without saving.');
-                  setDetailTab(item.id);
+                  discardUnsavedIfAny('Unsaved changes discarded because you switched tabs.');
+                  setListTab(t.id);
                 }}
-                className={`btn-tab ${detailTab === item.id ? 'active' : ''}`}
+                className={`btn-tab ${listTab === t.id ? 'active' : ''}`}
               >
-                {item.label}
+                {t.label}
               </button>
             ))}
           </div>
         </div>
 
-        {detailTab === 'classes' && (
+        {listTab === 'classes' && (
           <div className="card-grid">
             {institution.classes.length === 0 ? (
               <div style={{ fontSize: 13, color: '#64748b' }}>No classes added yet.</div>
@@ -1544,25 +1032,28 @@ export default function App() {
           </div>
         )}
 
-        {detailTab === 'teachers' && (
+        {listTab === 'teachers' && (
           <div className="card-grid">
             {institution.teachers.length === 0 ? (
               <div style={{ fontSize: 13, color: '#64748b' }}>No teachers added yet.</div>
             ) : (
               institution.teachers.map((t) => {
-                const subjNames = t.subjectIds
-                  .map(
-                    (sid) =>
-                      institution.subjects.find((s) => s.id === sid)?.code ||
-                      institution.subjects.find((s) => s.id === sid)?.name
-                  )
+                const subLabels = t.subjectIds
+                  .map((sid) => {
+                    const s = institution.subjects.find((item) => item.id === sid);
+                    return s?.code || s?.name;
+                  })
                   .filter(Boolean)
                   .join(', ');
                 return (
                   <div key={t.id} className="item-card">
                     <div>
-                      <strong>{t.name}</strong> ({t.code})
-                      {subjNames ? <div style={{ fontSize: 11, color: '#475569' }}>{subjNames}</div> : null}
+                      <strong>
+                        {t.name} ({t.code})
+                      </strong>
+                      {subLabels && (
+                        <div style={{ fontSize: 11, color: '#475569' }}>{subLabels}</div>
+                      )}
                     </div>
                   </div>
                 );
@@ -1571,72 +1062,75 @@ export default function App() {
           </div>
         )}
 
-        {detailTab === 'subjects' && (
+        {listTab === 'subjects' && (
           <div className="card-grid">
             {institution.subjects.length === 0 ? (
               <div style={{ fontSize: 13, color: '#64748b' }}>No subjects added yet.</div>
             ) : (
-              institution.subjects.map((s) => {
-                const prdCount = getSubjectAllowedPeriods(institution, s.id);
-                return (
-                  <div key={s.id} className="item-card">
-                    <div>
-                      <strong>
-                        {s.name} ({s.code})
-                      </strong>
-                      <div style={{ fontSize: 11, color: '#475569' }}>{prdCount} periods/wk</div>
+              institution.subjects.map((s) => (
+                <div key={s.id} className="item-card">
+                  <div>
+                    <strong>
+                      {s.name} ({s.code})
+                    </strong>
+                    <div style={{ fontSize: 11, color: '#475569' }}>
+                      {getSubjectPeriodsPerWeek(institution, s.id)} periods/wk
                     </div>
                   </div>
-                );
-              })
+                </div>
+              ))
             )}
           </div>
         )}
 
-        {detailTab === 'days' && (
+        {listTab === 'days' && (
           <div className="days-grid">
-            {ALL_WEEK_DAYS.map((dayName) => {
-              const isActive = institution.config.workingDays.includes(dayName);
+            {ALL_DAYS.map((d) => {
+              const active = institution.config.workingDays.includes(d);
               return (
                 <div
-                  key={dayName}
-                  className={`day-toggle-btn ${isActive ? 'active-day' : 'leave-day'}`}
+                  key={d}
+                  className={`day-toggle-btn ${active ? 'active-day' : 'leave-day'}`}
                 >
-                  <span>{dayName}</span>
-                  <span>{isActive ? 'Class Day' : 'Leave / Off'}</span>
+                  <span>{d}</span>
+                  <span>{active ? 'Class Day' : 'Leave / Off'}</span>
                 </div>
               );
             })}
           </div>
         )}
 
-        {detailTab === 'periods' && (
-          <div className="periods-list">
-            {institution.config.periods.map((p) => (
-              <div
-                key={`${p.index}_${p.label}`}
-                className={`period-row-card ${p.kind === 'break' ? 'is-break' : ''}`}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                  <strong>{p.label}</strong>
-                  <span
-                    className={`period-badge ${
-                      p.kind === 'break' ? 'badge-break' : 'badge-teaching'
-                    }`}
-                  >
-                    {p.kind === 'break' ? 'Break' : 'Teaching'}
+        {listTab === 'periods' && (
+          <div className="period-list">
+            {institution.config.periods.length === 0 ? (
+              <div style={{ fontSize: 13, color: '#64748b' }}>
+                No periods configured yet. Go to Actions → Periods to add periods or breaks.
+              </div>
+            ) : (
+              institution.config.periods.map((p) => (
+                <div
+                  key={`${p.index}_${p.label}`}
+                  className={`period-row ${p.kind === 'break' ? 'break-row' : ''}`}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                    <strong>{p.label}</strong>
+                    <span
+                      className={p.kind === 'break' ? 'badge-break' : 'badge-teaching'}
+                    >
+                      {p.kind === 'break' ? 'Break' : 'Teaching'}
+                    </span>
+                  </div>
+                  <span style={{ fontSize: 13, color: '#334155' }}>
+                    {p.startTime} – {p.endTime}
                   </span>
                 </div>
-                <div style={{ fontSize: 12, fontWeight: 600, color: '#334155' }}>
-                  {p.startTime || '--:--'} – {p.endTime || '--:--'}
-                </div>
-              </div>
-            ))}
+              ))
+            )}
           </div>
         )}
       </section>
 
-      <section id="actions-section" className="planner-section">
+      <section className="planner-section">
         <div className="section-header-bar">
           <h2 className="section-heading">Actions</h2>
           <div className="tab-row">
@@ -1648,636 +1142,625 @@ export default function App() {
                 { id: 'days', label: 'Days' },
                 { id: 'periods', label: 'Periods' },
               ] as const
-            ).map((ent) => (
+            ).map((t) => (
               <button
-                key={ent.id}
+                key={t.id}
                 type="button"
                 onClick={() => {
-                  discardUnsavedChanges('Unsaved changes discarded because you switched filter without saving.');
-                  setActionEntity(ent.id);
+                  discardUnsavedIfAny('Unsaved changes discarded because you switched tabs.');
+                  setActionTab(t.id);
                 }}
-                className={`btn-tab ${actionEntity === ent.id ? 'active' : ''}`}
+                className={`btn-tab ${actionTab === t.id ? 'active' : ''}`}
               >
-                {ent.label}
+                {t.label}
               </button>
             ))}
-
             <button
               type="button"
-              onClick={handleSaveActions}
-              className={`btn-mode active-add ${hasUnsavedActions ? 'pulse-save' : ''}`}
+              onClick={handleSaveDraft}
+              className="btn-mode active-add"
             >
               Save
             </button>
           </div>
         </div>
 
-        {hasUnsavedActions && (
+        {isDirty && (
           <div className="unsaved-note">
             Unsaved changes in Actions — click Save to keep them, or switching tabs without saving will discard them.
           </div>
         )}
 
-        {actionEntity !== 'days' && actionEntity !== 'periods' && (
+        {actionTab !== 'days' && actionTab !== 'periods' && (
           <div className="mode-bar">
             <button
               type="button"
-              onClick={() => {
-                discardUnsavedChanges('Unsaved changes discarded because you switched mode without saving.');
-                setActionMode('add');
-              }}
+              onClick={() => setActionMode('add')}
               className={`btn-mode ${actionMode === 'add' ? 'active-add' : ''}`}
             >
-              Add / Upload / Assign
+              Add / Upload
             </button>
             <button
               type="button"
-              onClick={() => {
-                discardUnsavedChanges('Unsaved changes discarded because you switched mode without saving.');
-                setActionMode('remove');
-              }}
+              onClick={() => setActionMode('edit')}
+              className={`btn-mode ${actionMode === 'edit' ? 'active-edit' : ''}`}
+            >
+              Edit
+            </button>
+            <button
+              type="button"
+              onClick={() => setActionMode('remove')}
               className={`btn-mode ${actionMode === 'remove' ? 'active-remove' : ''}`}
             >
               Remove
             </button>
-            <button
-              type="button"
-              onClick={() => {
-                discardUnsavedChanges('Unsaved changes discarded because you switched mode without saving.');
-                setActionMode('edit');
-              }}
-              className={`btn-mode ${actionMode === 'edit' ? 'active-edit' : ''}`}
-            >
-              {actionEntity === 'subjects' ? 'Edit Name / Code / Periods' : 'Edit Name / Code'}
+          </div>
+        )}
+
+        {actionTab === 'classes' && actionMode === 'add' && (
+          <form onSubmit={handleAddClass} className="tab-row">
+            <input
+              type="text"
+              value={classNameInput}
+              onChange={(e) => setClassNameInput(e.target.value)}
+              placeholder="Class name"
+              className="field-input"
+            />
+            <button type="submit" className="btn-mode active-add">
+              Add Class
             </button>
-          </div>
+            <label className="btn-tab" style={{ margin: 0 }}>
+              Upload Excel / CSV
+              <input
+                type="file"
+                accept=".xlsx,.xls,.csv"
+                onChange={handleImportClasses}
+                style={{ display: 'none' }}
+              />
+            </label>
+          </form>
         )}
 
-        {actionEntity === 'classes' && actionMode === 'add' && (
-          <div>
-            <h3 className="sub-heading">Add or Import Class</h3>
-            <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: 12 }}>
-              <form onSubmit={handleAddClass} style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-                <input
-                  type="text"
-                  value={newClassName}
-                  onChange={(e) => setNewClassName(e.target.value)}
-                  placeholder="Class name (e.g. Std 10)"
-                  style={{ padding: '6px 10px', border: '1px solid #cbd5e1', borderRadius: 6 }}
-                />
-                <button type="submit" className="btn-mode active-add">
-                  + Add Class
-                </button>
-              </form>
-              <label className="btn-tab">
-                Upload File (CSV / Excel)
-                <input
-                  type="file"
-                  accept=".xlsx,.xls,.csv,.txt"
-                  onChange={handleUploadClassesFile}
-                  style={{ display: 'none' }}
-                />
-              </label>
-            </div>
-          </div>
-        )}
-
-        {actionEntity === 'classes' && actionMode === 'edit' && (
-          <div>
-            <h3 className="sub-heading">Edit Classes</h3>
-            <div className="card-grid">
-              {actionsDraft.classes.map((c) => (
+        {actionTab === 'classes' && actionMode === 'edit' && (
+          <div className="card-grid">
+            {draft.classes.length === 0 ? (
+              <div style={{ fontSize: 13, color: '#64748b' }}>No classes to edit.</div>
+            ) : (
+              draft.classes.map((c) => (
                 <div key={c.id} className="item-card">
                   <input
                     type="text"
                     value={c.name}
-                    onChange={(e) => handleEditClass(c.id, e.target.value)}
-                    style={{ width: '100%', padding: '4px 8px', border: '1px solid #cbd5e1', borderRadius: 4 }}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setDraft((prev) => ({
+                        ...prev,
+                        classes: prev.classes.map((item) =>
+                          item.id === c.id ? { ...item, name: val } : item,
+                        ),
+                      }));
+                      setIsDirty(true);
+                    }}
+                    className="field-input"
+                    style={{ width: '100%' }}
                   />
                 </div>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {actionEntity === 'classes' && actionMode === 'remove' && (
-          <div>
-            <h3 className="sub-heading">Remove Classes</h3>
-            <div className="card-grid">
-              {actionsDraft.classes.map((c) => (
-                <div key={c.id} className="item-card">
-                  <span>{c.name}</span>
-                  <button type="button" onClick={() => handleRemoveClass(c.id)} className="btn-remove-item">
-                    Remove
-                  </button>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {actionEntity === 'teachers' && actionMode === 'add' && (
-          <div>
-            <h3 className="sub-heading">Add or Import Teacher</h3>
-            <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: 12 }}>
-              <form onSubmit={handleAddTeacher} style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-                <input
-                  type="text"
-                  value={newTeacherName}
-                  onChange={(e) => setNewTeacherName(e.target.value)}
-                  placeholder="Teacher name"
-                  style={{ padding: '6px 10px', border: '1px solid #cbd5e1', borderRadius: 6 }}
-                />
-                <input
-                  type="text"
-                  value={newTeacherCode}
-                  onChange={(e) => setNewTeacherCode(e.target.value)}
-                  placeholder="Code"
-                  style={{ width: 80, padding: '6px 10px', border: '1px solid #cbd5e1', borderRadius: 6 }}
-                />
-                <button type="submit" className="btn-mode active-add">
-                  + Add Teacher
-                </button>
-              </form>
-              <label className="btn-tab">
-                Upload File (CSV / Excel)
-                <input
-                  type="file"
-                  accept=".xlsx,.xls,.csv,.txt"
-                  onChange={handleUploadTeachersFile}
-                  style={{ display: 'none' }}
-                />
-              </label>
-            </div>
-
-            {activeActionTeacher && actionsDraft.classes.length > 0 && actionsDraft.subjects.length > 0 && (
-              <>
-                <h3 className="sub-heading" style={{ marginTop: 20 }}>
-                  Assign Class Subjects to Selected Teacher
-                </h3>
-                <div
-                  style={{
-                    display: 'flex',
-                    flexWrap: 'wrap',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: 10,
-                    marginBottom: 12,
-                  }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                    <label htmlFor="single-teacher-select" style={{ fontSize: 13, fontWeight: 600 }}>
-                      Teacher:
-                    </label>
-                    <select
-                      id="single-teacher-select"
-                      value={activeActionTeacher.id}
-                      onChange={(e) => {
-                        discardUnsavedChanges('Unsaved changes discarded because you changed teacher without saving.');
-                        setSelectedActionTeacherId(e.target.value);
-                      }}
-                      style={{ padding: '6px 10px', border: '1px solid #94a3b8', borderRadius: 6, fontWeight: 600 }}
-                    >
-                      {actionsDraft.teachers.map((t) => (
-                        <option key={t.id} value={t.id}>
-                          {t.name} ({t.code})
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <span style={{ fontSize: 12, color: '#64748b' }}>
-                    Once a subject in a class is assigned to one teacher, other teachers cannot select it.
-                  </span>
-                </div>
-
-                <div style={{ overflowX: 'auto' }}>
-                  <table className="matrix-table">
-                    <thead>
-                      <tr>
-                        {actionsDraft.classes.map((cls) => (
-                          <th key={cls.id}>{cls.name}</th>
-                        ))}
-                      </tr>
-                    </thead>
-                    <tbody>
-                      <tr>
-                        {actionsDraft.classes.map((cls) => (
-                          <td key={cls.id}>
-                            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                              {actionsDraft.subjects.map((subj) => {
-                                const assignedOwner = getAssignedTeacherForClassSubject(cls.id, subj.id);
-                                const isMine = assignedOwner?.id === activeActionTeacher.id;
-                                const isTakenByOther =
-                                  assignedOwner !== null && assignedOwner.id !== activeActionTeacher.id;
-
-                                return (
-                                  <button
-                                    key={subj.id}
-                                    type="button"
-                                    disabled={isTakenByOther}
-                                    onClick={() =>
-                                      handleToggleClassSubjectForTeacher(
-                                        activeActionTeacher.id,
-                                        cls.id,
-                                        subj.id
-                                      )
-                                    }
-                                    style={{
-                                      display: 'flex',
-                                      justifyContent: 'space-between',
-                                      alignItems: 'center',
-                                      width: '100%',
-                                      padding: '6px 8px',
-                                      borderRadius: 5,
-                                      fontSize: 11,
-                                      fontWeight: 600,
-                                      textAlign: 'left',
-                                      cursor: isTakenByOther ? 'not-allowed' : 'pointer',
-                                      border: isMine ? '1px solid #3730a3' : '1px solid #e2e8f0',
-                                      background: isMine ? '#4f46e5' : isTakenByOther ? '#f1f5f9' : '#ffffff',
-                                      color: isMine ? '#ffffff' : isTakenByOther ? '#94a3b8' : '#0f172a',
-                                      textDecoration: isTakenByOther ? 'line-through' : 'none',
-                                      transition: 'all 0.14s ease',
-                                    }}
-                                  >
-                                    <span>
-                                      {subj.name} ({subj.code})
-                                    </span>
-                                    <span>
-                                      {isMine ? '✓' : isTakenByOther ? assignedOwner.code : ''}
-                                    </span>
-                                  </button>
-                                );
-                              })}
-                            </div>
-                          </td>
-                        ))}
-                      </tr>
-                    </tbody>
-                  </table>
-                </div>
-              </>
+              ))
             )}
           </div>
         )}
 
-        {actionEntity === 'teachers' && actionMode === 'edit' && (
-          <div>
-            <h3 className="sub-heading">Edit Teachers</h3>
-            <div className="card-grid">
-              {actionsDraft.teachers.map((t) => (
-                <div key={t.id} className="item-card">
-                  <input
-                    type="text"
-                    value={t.name}
-                    onChange={(e) => handleEditTeacher(t.id, e.target.value, t.code)}
-                    style={{ flex: 1, minWidth: 0, padding: '4px 8px', border: '1px solid #cbd5e1', borderRadius: 4 }}
-                  />
-                  <input
-                    type="text"
-                    value={t.code}
-                    onChange={(e) => handleEditTeacher(t.id, t.name, e.target.value)}
-                    style={{ width: 56, padding: '4px 6px', border: '1px solid #cbd5e1', borderRadius: 4 }}
-                  />
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {actionEntity === 'teachers' && actionMode === 'remove' && (
-          <div>
-            <h3 className="sub-heading">Remove Teachers</h3>
-            <div className="card-grid">
-              {actionsDraft.teachers.map((t) => (
-                <div key={t.id} className="item-card">
-                  <span>
-                    <strong>{t.name}</strong> ({t.code})
-                  </span>
-                  <button type="button" onClick={() => handleRemoveTeacher(t.id)} className="btn-remove-item">
-                    Remove
-                  </button>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {actionEntity === 'subjects' && actionMode === 'add' && (
-          <div>
-            <h3 className="sub-heading">Add or Import Subject</h3>
-            <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: 12 }}>
-              <form
-                onSubmit={handleAddSubject}
-                style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}
-              >
-                <input
-                  type="text"
-                  value={newSubjectName}
-                  onChange={(e) => setNewSubjectName(e.target.value)}
-                  placeholder="Subject name"
-                  style={{ padding: '6px 10px', border: '1px solid #cbd5e1', borderRadius: 6 }}
-                />
-                <input
-                  type="text"
-                  value={newSubjectCode}
-                  onChange={(e) => setNewSubjectCode(e.target.value)}
-                  placeholder="Code"
-                  style={{ width: 80, padding: '6px 10px', border: '1px solid #cbd5e1', borderRadius: 6 }}
-                />
-                <input
-                  type="number"
-                  min={1}
-                  max={20}
-                  value={newSubjectPeriods}
-                  onChange={(e) => setNewSubjectPeriods(e.target.value)}
-                  placeholder={`Periods/wk (opt, ${DEFAULT_SUBJECT_PERIODS})`}
-                  aria-label="Allowed periods per week (optional)"
-                  style={{ width: 175, padding: '6px 10px', border: '1px solid #cbd5e1', borderRadius: 6 }}
-                />
-                <button type="submit" className="btn-mode active-add">
-                  + Add Subject
-                </button>
-              </form>
-              <label className="btn-tab">
-                Upload File (CSV / Excel)
-                <input
-                  type="file"
-                  accept=".xlsx,.xls,.csv,.txt"
-                  onChange={handleUploadSubjectsFile}
-                  style={{ display: 'none' }}
-                />
-              </label>
-            </div>
-            <p style={{ margin: '8px 0 0', fontSize: 12, color: '#64748b' }}>
-              You can add a subject name right away without setting periods, and edit allowed periods anytime.
-            </p>
-          </div>
-        )}
-
-        {actionEntity === 'subjects' && actionMode === 'edit' && (
-          <div>
-            <h3 className="sub-heading">Edit Subjects &amp; Allowed Periods</h3>
-            <div className="card-grid">
-              {actionsDraft.subjects.map((s) => {
-                const allowedPeriods = getSubjectAllowedPeriods(actionsDraft, s.id);
-                return (
-                  <div key={s.id} className="subject-edit-card">
-                    <input
-                      type="text"
-                      value={s.name}
-                      onChange={(e) => handleEditSubject(s.id, e.target.value, s.code)}
-                      placeholder="Subject name"
-                      style={{ flex: '1 1 120px', minWidth: 0, padding: '4px 8px', border: '1px solid #cbd5e1', borderRadius: 4 }}
-                    />
-                    <input
-                      type="text"
-                      value={s.code}
-                      onChange={(e) => handleEditSubject(s.id, s.name, e.target.value)}
-                      placeholder="Code"
-                      style={{ width: 58, padding: '4px 6px', border: '1px solid #cbd5e1', borderRadius: 4 }}
-                    />
-                    <label style={{ display: 'flex', alignItems: 'center', gap: 4, fontWeight: 600 }}>
-                      <span>Periods:</span>
-                      <input
-                        type="number"
-                        min={1}
-                        max={20}
-                        value={allowedPeriods}
-                        onChange={(e) => handleEditSubjectAllowedPeriods(s.id, Number(e.target.value))}
-                        style={{ width: 54, padding: '4px 6px', border: '1px solid #94a3b8', borderRadius: 4, background: '#ffffff' }}
-                      />
-                    </label>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        )}
-
-        {actionEntity === 'subjects' && actionMode === 'remove' && (
-          <div>
-            <h3 className="sub-heading">Remove Subjects</h3>
-            <div className="card-grid">
-              {actionsDraft.subjects.map((s) => (
-                <div key={s.id} className="item-card">
-                  <span>
-                    <strong>{s.name}</strong> ({s.code}) · {getSubjectAllowedPeriods(actionsDraft, s.id)} prd/wk
-                  </span>
-                  <button type="button" onClick={() => handleRemoveSubject(s.id)} className="btn-remove-item">
-                    Remove
-                  </button>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {actionEntity === 'days' && (
-          <div>
-            <h3 className="sub-heading">Configure Working Days &amp; Leave Days</h3>
-            <p style={{ margin: '0 0 12px', fontSize: 12, color: '#64748b' }}>
-              Select which days have classes (e.g., include Sunday or Saturday if applicable) and keep other days as Leave / Off. Click Save to apply.
-            </p>
-            <div className="days-grid">
-              {ALL_WEEK_DAYS.map((dayName) => {
-                const isActive = actionsDraft.config.workingDays.includes(dayName);
-                return (
-                  <button
-                    key={dayName}
-                    type="button"
-                    onClick={() => handleToggleWorkingDay(dayName)}
-                    className={`day-toggle-btn ${isActive ? 'active-day' : 'leave-day'}`}
-                  >
-                    <span>{dayName}</span>
-                    <span>{isActive ? '✓ Class Day' : 'Leave / Off'}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        )}
-
-        {actionEntity === 'periods' && (
-          <div>
-            <h3 className="sub-heading">Create, Edit Time &amp; Manage Breaks</h3>
-            <p style={{ margin: '0 0 12px', fontSize: 12, color: '#64748b' }}>
-              Add or remove teaching periods and breaks, edit start/end times, and click <strong>Save</strong> to apply.
-            </p>
-
-            <form
-              onSubmit={handleAddPeriodOrBreak}
-              style={{
-                display: 'flex',
-                flexWrap: 'wrap',
-                alignItems: 'center',
-                gap: 8,
-                padding: 12,
-                borderRadius: 8,
-                background: '#f8fafc',
-                border: '1px solid #e2e8f0',
-                marginBottom: 14,
-              }}
-            >
-              <select
-                value={newPeriodKind}
-                onChange={(e) => {
-                  const nextKind = e.target.value as 'teaching' | 'break';
-                  setNewPeriodKind(nextKind);
-                  if (nextKind === 'break' && !newPeriodLabel) {
-                    setNewPeriodLabel('Break');
-                  } else if (nextKind === 'teaching' && newPeriodLabel === 'Break') {
-                    setNewPeriodLabel('');
-                  }
-                }}
-                className="time-input"
-              >
-                <option value="teaching">Teaching Period</option>
-                <option value="break">Break</option>
-              </select>
-
-              <input
-                type="text"
-                value={newPeriodLabel}
-                onChange={(e) => setNewPeriodLabel(e.target.value)}
-                placeholder={newPeriodKind === 'break' ? 'Break label (e.g. Lunch)' : 'Label (e.g. P8)'}
-                style={{ width: 145, padding: '5px 9px', border: '1px solid #cbd5e1', borderRadius: 6, fontSize: 12 }}
-              />
-
-              <label style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 12, fontWeight: 600 }}>
-                <span>Start:</span>
-                <input
-                  type="time"
-                  value={newPeriodStart}
-                  onChange={(e) => setNewPeriodStart(e.target.value)}
-                  className="time-input"
-                />
-              </label>
-
-              <label style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 12, fontWeight: 600 }}>
-                <span>End:</span>
-                <input
-                  type="time"
-                  value={newPeriodEnd}
-                  onChange={(e) => setNewPeriodEnd(e.target.value)}
-                  className="time-input"
-                />
-              </label>
-
-              <button type="submit" className="btn-mode active-add">
-                + Add {newPeriodKind === 'break' ? 'Break' : 'Period'}
-              </button>
-            </form>
-
-            <div className="periods-list">
-              {actionsDraft.config.periods.map((p, idx) => (
-                <div
-                  key={`${idx}_${p.label}`}
-                  className={`period-row-card ${p.kind === 'break' ? 'is-break' : ''}`}
-                >
-                  <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
-                    <input
-                      type="text"
-                      value={p.label}
-                      onChange={(e) => handleUpdatePeriodField(idx, { label: e.target.value })}
-                      style={{ width: 92, padding: '5px 8px', border: '1px solid #cbd5e1', borderRadius: 6, fontSize: 12, fontWeight: 700 }}
-                    />
-
-                    <select
-                      value={p.kind}
-                      onChange={(e) =>
-                        handleUpdatePeriodField(idx, {
-                          kind: e.target.value as 'teaching' | 'break',
-                        })
-                      }
-                      className="time-input"
-                    >
-                      <option value="teaching">Teaching</option>
-                      <option value="break">Break</option>
-                    </select>
-
-                    <label style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 12, fontWeight: 600 }}>
-                      <span>From</span>
-                      <input
-                        type="time"
-                        value={p.startTime ?? ''}
-                        onChange={(e) => handleUpdatePeriodField(idx, { startTime: e.target.value })}
-                        className="time-input"
-                      />
-                    </label>
-
-                    <label style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 12, fontWeight: 600 }}>
-                      <span>To</span>
-                      <input
-                        type="time"
-                        value={p.endTime ?? ''}
-                        onChange={(e) => handleUpdatePeriodField(idx, { endTime: e.target.value })}
-                        className="time-input"
-                      />
-                    </label>
-                  </div>
-
+        {actionTab === 'classes' && actionMode === 'remove' && (
+          <div className="card-grid">
+            {draft.classes.length === 0 ? (
+              <div style={{ fontSize: 13, color: '#64748b' }}>No classes to remove.</div>
+            ) : (
+              draft.classes.map((c) => (
+                <div key={c.id} className="item-card">
+                  <strong>{c.name}</strong>
                   <button
                     type="button"
-                    onClick={() => handleRemovePeriod(idx)}
+                    onClick={() => {
+                      setDraft((prev) => ({
+                        ...prev,
+                        classes: prev.classes.filter((item) => item.id !== c.id),
+                        allocations: prev.allocations.filter(
+                          (a) => !a.target.classIds.includes(c.id),
+                        ),
+                      }));
+                      setIsDirty(true);
+                    }}
                     className="btn-remove-item"
                   >
                     Remove
                   </button>
                 </div>
-              ))}
+              ))
+            )}
+          </div>
+        )}
+
+        {actionTab === 'teachers' && actionMode === 'add' && (
+          <form onSubmit={handleAddTeacher} className="tab-row">
+            <input
+              type="text"
+              value={teacherNameInput}
+              onChange={(e) => setTeacherNameInput(e.target.value)}
+              placeholder="Teacher name"
+              className="field-input"
+            />
+            <input
+              type="text"
+              value={teacherCodeInput}
+              onChange={(e) => setTeacherCodeInput(e.target.value)}
+              placeholder="Code"
+              className="field-input"
+              style={{ width: 90 }}
+            />
+            <button type="submit" className="btn-mode active-add">
+              Add Teacher
+            </button>
+            <label className="btn-tab" style={{ margin: 0 }}>
+              Upload Excel / CSV
+              <input
+                type="file"
+                accept=".xlsx,.xls,.csv"
+                onChange={handleImportTeachers}
+                style={{ display: 'none' }}
+              />
+            </label>
+          </form>
+        )}
+
+        {actionTab === 'teachers' && actionMode === 'edit' && (
+          <div>
+            {draft.teachers.length === 0 ? (
+              <div style={{ fontSize: 13, color: '#64748b' }}>No teachers to edit.</div>
+            ) : (
+              <>
+                <div className="mode-bar">
+                  <select
+                    value={activeTeacher?.id ?? ''}
+                    onChange={(e) => setSelectedTeacherId(e.target.value)}
+                    className="field-select"
+                  >
+                    {draft.teachers.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.name} ({t.code})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                {activeTeacher && (
+                  <div className="tab-row">
+                    <input
+                      type="text"
+                      value={activeTeacher.name}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setDraft((prev) => ({
+                          ...prev,
+                          teachers: prev.teachers.map((t) =>
+                            t.id === activeTeacher.id ? { ...t, name: val } : t,
+                          ),
+                        }));
+                        setIsDirty(true);
+                      }}
+                      className="field-input"
+                    />
+                    <input
+                      type="text"
+                      value={activeTeacher.code}
+                      onChange={(e) => {
+                        const val = e.target.value.toUpperCase();
+                        setDraft((prev) => ({
+                          ...prev,
+                          teachers: prev.teachers.map((t) =>
+                            t.id === activeTeacher.id ? { ...t, code: val } : t,
+                          ),
+                        }));
+                        setIsDirty(true);
+                      }}
+                      className="field-input"
+                      style={{ width: 90 }}
+                    />
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        )}
+
+        {actionTab === 'teachers' && actionMode === 'remove' && (
+          <div className="card-grid">
+            {draft.teachers.length === 0 ? (
+              <div style={{ fontSize: 13, color: '#64748b' }}>No teachers to remove.</div>
+            ) : (
+              draft.teachers.map((t) => (
+                <div key={t.id} className="item-card">
+                  <strong>
+                    {t.name} ({t.code})
+                  </strong>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDraft((prev) => ({
+                        ...prev,
+                        teachers: prev.teachers.filter((item) => item.id !== t.id),
+                        allocations: prev.allocations.map((a) => ({
+                          ...a,
+                          teacherIds: a.teacherIds.filter((tid) => tid !== t.id),
+                        })),
+                      }));
+                      setIsDirty(true);
+                    }}
+                    className="btn-remove-item"
+                  >
+                    Remove
+                  </button>
+                </div>
+              ))
+            )}
+          </div>
+        )}
+
+        {actionTab === 'subjects' && actionMode === 'add' && (
+          <form onSubmit={handleAddSubject} className="tab-row">
+            <input
+              type="text"
+              value={subjectNameInput}
+              onChange={(e) => setSubjectNameInput(e.target.value)}
+              placeholder="Subject name"
+              className="field-input"
+            />
+            <input
+              type="text"
+              value={subjectCodeInput}
+              onChange={(e) => setSubjectCodeInput(e.target.value)}
+              placeholder="Code"
+              className="field-input"
+              style={{ width: 90 }}
+            />
+            <input
+              type="number"
+              min={1}
+              max={40}
+              value={subjectPeriodsInput}
+              onChange={(e) => setSubjectPeriodsInput(e.target.value)}
+              placeholder="Periods/wk"
+              className="field-input"
+              style={{ width: 110 }}
+            />
+            <button type="submit" className="btn-mode active-add">
+              Add Subject
+            </button>
+            <label className="btn-tab" style={{ margin: 0 }}>
+              Upload Excel / CSV
+              <input
+                type="file"
+                accept=".xlsx,.xls,.csv"
+                onChange={handleImportSubjects}
+                style={{ display: 'none' }}
+              />
+            </label>
+          </form>
+        )}
+
+        {actionTab === 'subjects' && actionMode === 'edit' && (
+          <div className="card-grid">
+            {draft.subjects.length === 0 ? (
+              <div style={{ fontSize: 13, color: '#64748b' }}>No subjects to edit.</div>
+            ) : (
+              draft.subjects.map((s) => (
+                <div key={s.id} className="item-card" style={{ flexDirection: 'column', alignItems: 'stretch' }}>
+                  <input
+                    type="text"
+                    value={s.name}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setDraft((prev) => ({
+                        ...prev,
+                        subjects: prev.subjects.map((item) =>
+                          item.id === s.id ? { ...item, name: val } : item,
+                        ),
+                      }));
+                      setIsDirty(true);
+                    }}
+                    className="field-input"
+                  />
+                  <div className="tab-row">
+                    <input
+                      type="text"
+                      value={s.code}
+                      onChange={(e) => {
+                        const val = e.target.value.toUpperCase();
+                        setDraft((prev) => ({
+                          ...prev,
+                          subjects: prev.subjects.map((item) =>
+                            item.id === s.id ? { ...item, code: val } : item,
+                          ),
+                        }));
+                        setIsDirty(true);
+                      }}
+                      className="field-input"
+                      style={{ width: 80 }}
+                    />
+                    <input
+                      type="number"
+                      min={1}
+                      max={40}
+                      value={getSubjectPeriodsPerWeek(draft, s.id)}
+                      onChange={(e) => {
+                        const pVal = clampPeriods(e.target.value, DEFAULT_SUBJECT_PERIODS);
+                        setDraft((prev) => ({
+                          ...prev,
+                          allocations: upsertSubjectAllocation(
+                            prev.allocations,
+                            s.id,
+                            pVal,
+                            prev.classes,
+                            prev.teachers,
+                          ),
+                        }));
+                        setIsDirty(true);
+                      }}
+                      className="field-input"
+                      style={{ width: 80 }}
+                    />
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        )}
+
+        {actionTab === 'subjects' && actionMode === 'remove' && (
+          <div className="card-grid">
+            {draft.subjects.length === 0 ? (
+              <div style={{ fontSize: 13, color: '#64748b' }}>No subjects to remove.</div>
+            ) : (
+              draft.subjects.map((s) => (
+                <div key={s.id} className="item-card">
+                  <strong>
+                    {s.name} ({s.code})
+                  </strong>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDraft((prev) => ({
+                        ...prev,
+                        subjects: prev.subjects.filter((item) => item.id !== s.id),
+                        allocations: prev.allocations.filter((a) => a.subjectId !== s.id),
+                        teachers: prev.teachers.map((t) => ({
+                          ...t,
+                          subjectIds: t.subjectIds.filter((sid) => sid !== s.id),
+                        })),
+                      }));
+                      setIsDirty(true);
+                    }}
+                    className="btn-remove-item"
+                  >
+                    Remove
+                  </button>
+                </div>
+              ))
+            )}
+          </div>
+        )}
+
+        {actionTab === 'days' && (
+          <div className="days-grid">
+            {ALL_DAYS.map((d) => {
+              const active = draft.config.workingDays.includes(d);
+              return (
+                <button
+                  key={d}
+                  type="button"
+                  onClick={() => handleToggleDay(d)}
+                  className={`day-toggle-btn ${active ? 'active-day' : 'leave-day'}`}
+                >
+                  <span>{d}</span>
+                  <span>{active ? 'Class Day' : 'Leave / Off'}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {actionTab === 'periods' && (
+          <div>
+            <form onSubmit={handleAddPeriod} className="tab-row" style={{ marginBottom: 14 }}>
+              <select
+                value={newPeriodKind}
+                onChange={(e) => setNewPeriodKind(e.target.value as PeriodKind)}
+                className="field-select"
+              >
+                <option value="teaching">Teaching Period</option>
+                <option value="break">Break</option>
+              </select>
+              <input
+                type="text"
+                value={newPeriodLabel}
+                onChange={(e) => setNewPeriodLabel(e.target.value)}
+                placeholder={newPeriodKind === 'break' ? 'Break label' : 'Period label'}
+                className="field-input"
+              />
+              <input
+                type="time"
+                value={newPeriodStart}
+                onChange={(e) => setNewPeriodStart(e.target.value)}
+                className="field-input"
+              />
+              <input
+                type="time"
+                value={newPeriodEnd}
+                onChange={(e) => setNewPeriodEnd(e.target.value)}
+                className="field-input"
+              />
+              <button type="submit" className="btn-mode active-add">
+                Add
+              </button>
+            </form>
+
+            <div className="period-list">
+              {draft.config.periods.length === 0 ? (
+                <div style={{ fontSize: 13, color: '#64748b' }}>
+                  No periods added yet. Use the form above to add teaching periods or breaks.
+                </div>
+              ) : (
+                draft.config.periods.map((p, idx) => (
+                  <div
+                    key={`${idx}_${p.label}`}
+                    className={`period-row ${p.kind === 'break' ? 'break-row' : ''}`}
+                  >
+                    <div className="tab-row">
+                      <input
+                        type="text"
+                        value={p.label}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setDraft((prev) => ({
+                            ...prev,
+                            config: {
+                              ...prev.config,
+                              periods: prev.config.periods.map((item, i) =>
+                                i === idx ? { ...item, label: val } : item,
+                              ),
+                            },
+                          }));
+                          setIsDirty(true);
+                        }}
+                        className="field-input"
+                        style={{ width: 130 }}
+                      />
+                      <select
+                        value={p.kind}
+                        onChange={(e) => {
+                          const kindVal = e.target.value as PeriodKind;
+                          setDraft((prev) => ({
+                            ...prev,
+                            config: {
+                              ...prev.config,
+                              periods: prev.config.periods.map((item, i) =>
+                                i === idx ? { ...item, kind: kindVal } : item,
+                              ),
+                            },
+                          }));
+                          setIsDirty(true);
+                        }}
+                        className="field-select"
+                      >
+                        <option value="teaching">Teaching</option>
+                        <option value="break">Break</option>
+                      </select>
+                      <input
+                        type="time"
+                        value={p.startTime}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setDraft((prev) => ({
+                            ...prev,
+                            config: {
+                              ...prev.config,
+                              periods: prev.config.periods.map((item, i) =>
+                                i === idx ? { ...item, startTime: val } : item,
+                              ),
+                            },
+                          }));
+                          setIsDirty(true);
+                        }}
+                        className="field-input"
+                      />
+                      <input
+                        type="time"
+                        value={p.endTime}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setDraft((prev) => ({
+                            ...prev,
+                            config: {
+                              ...prev.config,
+                              periods: prev.config.periods.map((item, i) =>
+                                i === idx ? { ...item, endTime: val } : item,
+                              ),
+                            },
+                          }));
+                          setIsDirty(true);
+                        }}
+                        className="field-input"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleRemovePeriod(idx)}
+                      className="btn-remove-item"
+                    >
+                      Remove
+                    </button>
+                  </div>
+                ))
+              )}
             </div>
           </div>
         )}
       </section>
 
-      {progress && solver.isRunning && (
-        <section className="planner-section reveal-panel">
-          <h2 className="section-heading">Generation Progress</h2>
-          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13, marginTop: 8 }}>
-            <span>{PHASE_LABEL[progress.phase] ?? progress.phase}</span>
-            <span>{(progress.elapsedMs / 1000).toFixed(1)} s</span>
+      {solver.result && (
+        <section className="planner-section">
+          <div className="section-header-bar">
+            <h2 className="section-heading">Generated Timetable</h2>
+            <span style={{ fontSize: 12, color: '#475569' }}>
+              Status: {solver.result.status} · Placed: {solver.result.slots.length}
+            </span>
           </div>
-          <div style={{ height: 8, background: '#e2e8f0', borderRadius: 4, overflow: 'hidden', margin: '8px 0' }}>
-            <div style={{ width: `${pct}%`, height: '100%', background: '#4f46e5', transition: 'width 0.25s ease' }} />
-          </div>
-          <p style={{ margin: 0, fontSize: 13, color: '#475569' }}>
-            {progress.placedSessions}/{progress.totalSessions} sessions placed, soft cost {progress.softCost.toFixed(1)}{' '}
-            (best {progress.bestSoftCost.toFixed(1)}), {progress.nodesVisited} nodes, {progress.backtracks} backtracks,{' '}
-            {progress.restarts} restarts
-          </p>
-        </section>
-      )}
-
-      {result && (
-        <section className="planner-section reveal-panel">
-          <h2 className="section-heading">Generation Summary</h2>
-          <p style={{ fontWeight: 600, marginTop: 8 }}>
-            {result.status === 'complete' ? 'Complete timetable' : 'Partial timetable'} in{' '}
-            {(result.elapsedMs / 1000).toFixed(1)} s{result.stoppedByUser ? ' (stopped by you)' : ''}
-          </p>
-          <p style={{ fontSize: 13 }}>
-            Placed {result.stats.placedSessions}/{result.stats.totalSessions} sessions. Soft cost at generation{' '}
-            {result.softScore.total.toFixed(1)} (gaps {result.softScore.raw.gapPeriods}, uneven days{' '}
-            {result.softScore.raw.duplicateDaySessions}, fatigue {result.softScore.raw.consecutiveOverflow}, time-of-day{' '}
-            {result.softScore.raw.windowMismatchPeriods}).
-          </p>
-          {result.warnings.length > 0 && (
-            <ul style={{ paddingLeft: 20, color: '#b45309', fontSize: 13 }}>
-              {result.warnings.map((w) => (
-                <li key={w}>{w}</li>
-              ))}
-            </ul>
+          {institution.config.periods.length > 0 && (
+            <div style={{ overflowX: 'auto' }}>
+              <table className="grid-preview-table">
+                <thead>
+                  <tr>
+                    <th>Period</th>
+                    {institution.config.workingDays.map((day) => (
+                      <th key={day}>{day}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {institution.config.periods.map((period, pIdx) => (
+                    <tr key={`${pIdx}_${period.label}`}>
+                      <td>
+                        <strong>{period.label}</strong>
+                        <div style={{ fontSize: 11, color: '#64748b' }}>
+                          {period.startTime}–{period.endTime}
+                        </div>
+                      </td>
+                      {institution.config.workingDays.map((day, dIdx) => {
+                        if (period.kind === 'break') {
+                          return <td key={day}>{period.label}</td>;
+                        }
+                        const cellSlots = slotsByDayPeriod.get(`${dIdx}:${pIdx}`) ?? [];
+                        return (
+                          <td key={day}>
+                            {cellSlots.map((slot) => {
+                              const sub = institution.subjects.find(
+                                (s) => s.id === slot.subjectId,
+                              );
+                              return (
+                                <div key={slot.id} style={{ marginBottom: 2 }}>
+                                  {sub?.code ?? slot.subjectId}
+                                </div>
+                              );
+                            })}
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           )}
         </section>
       )}
-
-      <ManualSlotEditor
-        institution={institution}
-        solverSlots={result?.slots}
-        onLockedSlotsChange={setLockedSlots}
-        onGenerateTimetable={handleGenerate}
-      />
     </main>
   );
 }
