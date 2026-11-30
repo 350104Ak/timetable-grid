@@ -1006,6 +1006,9 @@ export default function App(): React.ReactElement {
   const [newPeriodEnd, setNewPeriodEnd] = useState<string>('09:45');
   const [periodGapMinutes, setPeriodGapMinutes] = useState<number>(45);
   const [newPeriodKind, setNewPeriodKind] = useState<PeriodKind>('teaching');
+  const [addPeriodClassSelection, setAddPeriodClassSelection] = useState<string>("ALL");
+  const [editPeriodClassSelection, setEditPeriodClassSelection] = useState<string>("ALL");
+  const [removePeriodClassSelection, setRemovePeriodClassSelection] = useState<string>("ALL");
   const [newPeriodUnselectedDays, setNewPeriodUnselectedDays] = useState<WorkingDay[]>([]);
 
   const solver = useTimetableSolver();
@@ -2640,13 +2643,7 @@ export default function App(): React.ReactElement {
                   <option value="teaching">Teaching Period</option>
                   <option value="break">Break</option>
                 </select>
-                <input
-                  type="text"
-                  value={newPeriodLabel}
-                  onChange={(e) => setNewPeriodLabel(e.target.value)}
-                  placeholder={newPeriodKind === 'break' ? 'Break label' : 'Period label'}
-                  className="field-input"
-                />
+                <PeriodClassSelect value={addPeriodClassSelection} classes={draft.classes} onChange={setAddPeriodClassSelection} ariaLabel="All Classes" />
                 <div className="time-control-group">
                   <input
                     type="time"
@@ -2759,25 +2756,7 @@ export default function App(): React.ReactElement {
                         <option value="teaching">Teaching Period</option>
                         <option value="break">Break</option>
                       </select>
-                      <input
-                        type="text"
-                        value={activeEditPeriodEntry.period.label}
-                        onChange={(e) => {
-                          const val = e.target.value;
-                          const targetIdx = activeEditPeriodEntry.idx;
-                          stageDraft((prev) => ({
-                            ...prev,
-                            config: {
-                              ...prev.config,
-                              periods: prev.config.periods.map((item, i) =>
-                                i === targetIdx ? { ...item, label: val } : item,
-                              ),
-                            },
-                          }));
-                        }}
-                        placeholder="Period label"
-                        className="field-input"
-                      />
+                      <PeriodClassSelect value={editPeriodClassSelection} classes={draft.classes} onChange={setEditPeriodClassSelection} ariaLabel="All Classes" />
                       <input
                         type="time"
                         value={activeEditPeriodEntry.period.startTime}
