@@ -18,6 +18,26 @@ interface ManualEditIssue {
 }
 
 const EDITOR_STYLES = `
+  @keyframes editorShake {
+    0%, 100% { transform: translateX(0); }
+    18% { transform: translateX(-7px); }
+    36% { transform: translateX(7px); }
+    54% { transform: translateX(-5px); }
+    72% { transform: translateX(5px); }
+    90% { transform: translateX(-2px); }
+  }
+
+  @keyframes editorSlideIn {
+    from {
+      opacity: 0;
+      transform: translateY(-6px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+
   .editor-card {
     background: #ffffff;
     border: 1px solid #cbd5e1;
@@ -143,18 +163,27 @@ const EDITOR_STYLES = `
     border-radius: 7px;
     border: 1px solid #cbd5e1;
     background: #ffffff;
-    color: #1e293b;
+    color: #0f172a;
     cursor: pointer;
     display: inline-flex;
     align-items: center;
     justify-content: center;
     gap: 5px;
-    transition: background-color 0.15s ease, border-color 0.15s ease;
+    transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease, transform 0.14s ease, box-shadow 0.16s ease;
     touch-action: manipulation;
   }
   .editor-btn:hover:not(:disabled) {
-    background: #f1f5f9;
-    border-color: #94a3b8;
+    background: #e2e8f0;
+    border-color: #64748b;
+    color: #0f172a;
+    transform: translateY(-1px);
+  }
+  .editor-btn:active:not(:disabled) {
+    transform: scale(0.97);
+  }
+  .editor-btn:focus-visible {
+    outline: 2px solid #4f46e5;
+    outline-offset: 2px;
   }
   .editor-btn:disabled {
     opacity: 0.45;
@@ -167,16 +196,51 @@ const EDITOR_STYLES = `
   }
   .editor-btn-primary:hover:not(:disabled) {
     background: #1e293b;
+    border-color: #1e293b;
+    color: #ffffff;
   }
   .editor-btn-active {
     background: #4f46e5;
-    border-color: #4f46e5;
+    border-color: #4338ca;
+    color: #ffffff;
+    box-shadow: 0 2px 6px rgba(79, 70, 229, 0.25);
+  }
+  .editor-btn-active:hover:not(:disabled) {
+    background: #4338ca;
+    border-color: #3730a3;
     color: #ffffff;
   }
   .editor-btn-edit-on {
     background: #059669;
-    border-color: #059669;
+    border-color: #047857;
     color: #ffffff;
+  }
+  .editor-btn-edit-on:hover:not(:disabled) {
+    background: #047857;
+    border-color: #065f46;
+    color: #ffffff;
+  }
+  .editor-btn-shake {
+    animation: editorShake 0.45s cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
+    background: #dc2626 !important;
+    border-color: #b91c1c !important;
+    color: #ffffff !important;
+  }
+  .missing-data-alert {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 12px 14px;
+    margin-bottom: 14px;
+    border-radius: 9px;
+    border: 1px solid #f59e0b;
+    border-left: 4px solid #d97706;
+    background: #fffbeb;
+    color: #78350f;
+    font-size: 12px;
+    box-shadow: 0 4px 12px rgba(217, 119, 6, 0.12);
+    animation: editorSlideIn 0.22s ease-out forwards, editorShake 0.4s ease-in-out;
   }
   .editor-select {
     min-height: 36px;
@@ -220,6 +284,7 @@ const EDITOR_STYLES = `
     margin-bottom: 14px;
     font-size: 12px;
     font-weight: 600;
+    animation: editorSlideIn 0.2s ease-out forwards;
   }
   .editor-helper {
     margin: 0 0 12px;
@@ -318,6 +383,9 @@ export const ManualSlotEditor: React.FC<ManualSlotEditorProps> = ({
   const [selectedSlotId, setSelectedSlotId] = useState<string | null>(null);
   const [actionNotice, setActionNotice] = useState<string>('');
 
+  const [shakeGenerate, setShakeGenerate] = useState<boolean>(false);
+  const [emptySetupAlert, setEmptySetupAlert] = useState<string>('');
+
   useEffect(() => {
     if (solverSlots && solverSlots.length > 0) {
       setLocalSlots(solverSlots);
@@ -327,6 +395,7 @@ export const ManualSlotEditor: React.FC<ManualSlotEditorProps> = ({
       setDraggedSlotId(null);
       setHasManualEdits(false);
       setActionNotice('');
+      setEmptySetupAlert('');
     }
   }, [solverSlots]);
 
@@ -350,6 +419,27 @@ export const ManualSlotEditor: React.FC<ManualSlotEditorProps> = ({
 
   const getPeriodLabel = (periodIndex: number) =>
     institution.config.periods.find((p) => p.index === periodIndex)?.label ?? `P${periodIndex + 1}`;
+
+  const handleGenerateClick = () => {
+    const missing: string[] = [];
+    if (institution.classes.length === 0) missing.push('Classes');
+    if (institution.teachers.length === 0) missing.push('Teachers');
+    if (institution.subjects.length === 0) missing.push('Subjects');
+
+    if (missing.length > 0) {
+      setEmptySetupAlert(
+        `Please add at least one item in ${missing.join(', ')} and click Save before generating a timetable.`
+      );
+      setShakeGenerate(true);
+      setTimeout(() => setShakeGenerate(false), 500);
+      onGenerateTimetable?.();
+      return;
+    }
+
+    setEmptySetupAlert('');
+    setIsManualEditActive(false);
+    onGenerateTimetable?.();
+  };
 
   const manualEditIssues = useMemo<ManualEditIssue[]>(() => {
     if (!hasManualEdits || slots.length === 0) return [];
@@ -572,15 +662,53 @@ export const ManualSlotEditor: React.FC<ManualSlotEditorProps> = ({
         </div>
       </div>
 
+      {emptySetupAlert && (
+        <div className="missing-data-alert" role="alert">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <span
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                width: 22,
+                height: 22,
+                borderRadius: '50%',
+                background: '#f59e0b',
+                color: '#ffffff',
+                fontWeight: 800,
+                fontSize: 13,
+                flexShrink: 0,
+              }}
+            >
+              !
+            </span>
+            <span style={{ fontWeight: 600 }}>{emptySetupAlert}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setEmptySetupAlert('')}
+            aria-label="Close alert"
+            style={{
+              background: 'transparent',
+              border: 'none',
+              color: '#92400e',
+              fontWeight: 700,
+              fontSize: 14,
+              cursor: 'pointer',
+              padding: '0 4px',
+            }}
+          >
+            ✕
+          </button>
+        </div>
+      )}
+
       <div className="editor-controls-stack">
         <div className="editor-group">
           <button
             type="button"
-            onClick={() => {
-              setIsManualEditActive(false);
-              onGenerateTimetable?.();
-            }}
-            className="editor-btn editor-btn-primary"
+            onClick={handleGenerateClick}
+            className={`editor-btn editor-btn-primary ${shakeGenerate ? 'editor-btn-shake' : ''}`}
           >
             Generate timetable
           </button>
