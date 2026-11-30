@@ -166,6 +166,30 @@ const GENERATOR_STYLES = `
     background: #1e293b;
     color: #ffffff;
   }
+  .btn-generate {
+    padding: 7px 16px;
+    min-height: 36px;
+    border-radius: 6px;
+    border: 1px solid #1d4ed8;
+    background: #2563eb;
+    color: #ffffff;
+    font-size: 13px;
+    font-weight: 700;
+    cursor: pointer;
+    transition: background-color 0.15s ease, border-color 0.15s ease, transform 0.1s ease, box-shadow 0.15s ease;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    box-shadow: 0 2px 6px rgba(37, 99, 235, 0.25);
+  }
+  .btn-generate:hover {
+    background: #1d4ed8;
+    border-color: #1e40af;
+    color: #ffffff;
+  }
+  .btn-generate:active {
+    transform: scale(0.98);
+  }
   .btn-mode {
     padding: 7px 14px;
     min-height: 36px;
@@ -435,6 +459,7 @@ const GENERATOR_STYLES = `
     }
     .tab-row .btn-tab,
     .tab-row .btn-mode,
+    .tab-row .btn-generate,
     .mode-bar .btn-mode {
       min-height: 40px;
     }
@@ -614,6 +639,7 @@ export default function App(): React.ReactElement {
   const [subjectNameInput, setSubjectNameInput] = useState<string>('');
   const [subjectCodeInput, setSubjectCodeInput] = useState<string>('');
   const [subjectPeriodsInput, setSubjectPeriodsInput] = useState<string>('');
+  const [subjectClassIdInput, setSubjectClassIdInput] = useState<string>('ALL');
 
   const [newPeriodLabel, setNewPeriodLabel] = useState<string>('');
   const [newPeriodStart, setNewPeriodStart] = useState<string>('09:00');
@@ -658,6 +684,21 @@ export default function App(): React.ReactElement {
   const getSubjectPeriodsPerWeek = (inst: Institution, subjectId: string): number => {
     const found = inst.allocations.find((a) => a.subjectId === subjectId);
     return clampPeriods(found?.periodsPerWeek, DEFAULT_SUBJECT_PERIODS);
+  };
+
+  const getSubjectClassNames = (inst: Institution, subjectId: string): string => {
+    const classIds = Array.from(
+      new Set(
+        inst.allocations
+          .filter((a) => a.subjectId === subjectId)
+          .flatMap((a) => a.target.classIds),
+      ),
+    );
+    if (classIds.length === 0) return '';
+    return classIds
+      .map((cid) => inst.classes.find((c) => c.id === cid)?.name)
+      .filter((n): n is string => Boolean(n))
+      .join(', ');
   };
 
   const handleGenerate = (): void => {
@@ -708,6 +749,7 @@ export default function App(): React.ReactElement {
     setSubjectNameInput('');
     setSubjectCodeInput('');
     setSubjectPeriodsInput('');
+    setSubjectClassIdInput('ALL');
     setNewPeriodLabel('');
     setValidationError('');
     setConfirmResetOpen(false);
@@ -742,33 +784,89 @@ export default function App(): React.ReactElement {
     });
   };
 
+  const buildAllocationsForSubject = (
+    subjectId: string,
+    periodsPerWeek: number,
+    classes: ClassGroup[],
+    teachers: Teacher[],
+    selectedClassScope: string,
+    subjectIndex = 0,
+  ): LessonAllocation[] => {
+    const clamped = clampPeriods(periodsPerWeek, DEFAULT_SUBJECT_PERIODS);
+    const targetClasses =
+      selectedClassScope && selectedClassScope !== 'ALL'
+        ? classes.filter((c) => c.id === selectedClassScope)
+        : classes;
+    if (targetClasses.length === 0) return [];
+
+    const fallbackTeacherId =
+      teachers[subjectIndex % Math.max(1, teachers.length)]?.id ?? 'tch_default';
+
+    return targetClasses.map((cls, cIdx) => ({
+      id: `alloc_sub_${subjectId}_${cls.id}_${Date.now()}_${cIdx}`,
+      subjectId,
+      teacherIds: [fallbackTeacherId],
+      target: { classIds: [cls.id], subBatchIds: [] },
+      periodsPerWeek: clamped,
+      blockSize: toBlockSize(1),
+    }));
+  };
+
   const upsertSubjectAllocation = (
     allocations: LessonAllocation[],
     subjectId: string,
     periodsPerWeek: number,
     classes: ClassGroup[],
     teachers: Teacher[],
+    selectedClassScope = 'ALL',
+    subjectIndex = 0,
   ): LessonAllocation[] => {
     const clamped = clampPeriods(periodsPerWeek, DEFAULT_SUBJECT_PERIODS);
-    if (allocations.some((a) => a.subjectId === subjectId)) {
-      return allocations.map((a) =>
+    const existingForSub = allocations.filter((a) => a.subjectId === subjectId);
+    if (existingForSub.length > 0) {
+      const desiredClassIds =
+        selectedClassScope && selectedClassScope !== 'ALL'
+          ? [selectedClassScope]
+          : classes.map((c) => c.id);
+
+      const updatedExisting = allocations.map((a) =>
         a.subjectId === subjectId ? { ...a, periodsPerWeek: clamped } : a,
       );
-    }
-    const firstTeacher = teachers[0]?.id;
-    const firstClass = classes[0]?.id;
-    if (!firstTeacher || !firstClass) return allocations;
-    return [
-      ...allocations,
-      {
-        id: `alloc_sub_${subjectId}_${Date.now()}`,
+
+      if (desiredClassIds.length === 0) return updatedExisting;
+
+      const presentClassIds = new Set(
+        existingForSub.flatMap((a) => a.target.classIds),
+      );
+      const missingClassIds = desiredClassIds.filter((cid) => !presentClassIds.has(cid));
+      if (missingClassIds.length === 0) return updatedExisting;
+
+      const fallbackTeacherId =
+        existingForSub[0].teacherIds[0] ??
+        teachers[subjectIndex % Math.max(1, teachers.length)]?.id ??
+        'tch_default';
+
+      const extraAllocs: LessonAllocation[] = missingClassIds.map((cid, idx) => ({
+        id: `alloc_sub_${subjectId}_${cid}_${Date.now()}_${idx}`,
         subjectId,
-        teacherIds: [firstTeacher],
-        target: { classIds: [firstClass], subBatchIds: [] },
+        teacherIds: [fallbackTeacherId],
+        target: { classIds: [cid], subBatchIds: [] },
         periodsPerWeek: clamped,
         blockSize: toBlockSize(1),
-      },
-    ];
+      }));
+
+      return [...updatedExisting, ...extraAllocs];
+    }
+
+    const created = buildAllocationsForSubject(
+      subjectId,
+      clamped,
+      classes,
+      teachers,
+      selectedClassScope,
+      subjectIndex,
+    );
+    return [...allocations, ...created];
   };
 
   const handleAddClass = (e: React.FormEvent): void => {
@@ -913,8 +1011,9 @@ export default function App(): React.ReactElement {
     const code = (subjectCodeInput.trim() || trimmed.slice(0, 3)).toUpperCase();
     const periodsVal = clampPeriods(subjectPeriodsInput, DEFAULT_SUBJECT_PERIODS);
     const subId = `sub_${Date.now()}`;
+    const chosenClassScope = subjectClassIdInput;
     stageDraft(
-      (prev) => ({
+      (prev, ) => ({
         ...prev,
         subjects: [...prev.subjects, buildSubjectRecord(subId, trimmed, code, prev.subjects)],
         allocations: upsertSubjectAllocation(
@@ -923,6 +1022,8 @@ export default function App(): React.ReactElement {
           periodsVal,
           prev.classes,
           prev.teachers,
+          chosenClassScope,
+          prev.subjects.length,
         ),
       }),
       `Added "${trimmed}" to draft — click Save.`,
@@ -939,15 +1040,21 @@ export default function App(): React.ReactElement {
     const rows = parseSpreadsheetRows(await file.arrayBuffer());
     const added: Subject[] = [];
     const periodMap = new Map<string, number>();
+    const classScopeMap = new Map<string, string>();
     rows.forEach((r, idx) => {
       const name = (r.name || r.subject || r.subjectname || r['subject name'] || '').trim();
       if (!name) return;
       const code = (r.code || name.slice(0, 3)).trim().toUpperCase();
       const rawPeriods =
         r.periods || r.periodsperweek || r.periods_per_week || r['max periods'] || r.maxweek || '';
+      const rawClass = (r.class || r.classname || r['class name'] || '').trim().toLowerCase();
+      const matchedClass = rawClass
+        ? draft.classes.find((c) => c.name.trim().toLowerCase() === rawClass)
+        : undefined;
       const id = `sub_${Date.now()}_${idx}`;
       added.push(buildSubjectRecord(id, name, code, draft.subjects));
       periodMap.set(id, clampPeriods(rawPeriods, DEFAULT_SUBJECT_PERIODS));
+      classScopeMap.set(id, matchedClass ? matchedClass.id : subjectClassIdInput);
     });
     if (!added.length) {
       triggerShake('No valid subjects found in file.');
@@ -955,15 +1062,17 @@ export default function App(): React.ReactElement {
     }
     stageDraft((prev) => {
       let nextAllocs = [...prev.allocations];
-      for (const s of added) {
+      added.forEach((s, idx) => {
         nextAllocs = upsertSubjectAllocation(
           nextAllocs,
           s.id,
           periodMap.get(s.id) ?? DEFAULT_SUBJECT_PERIODS,
           prev.classes,
           prev.teachers,
+          classScopeMap.get(s.id) ?? 'ALL',
+          prev.subjects.length + idx,
         );
-      }
+      });
       return {
         ...prev,
         subjects: [...prev.subjects, ...added],
@@ -1120,7 +1229,7 @@ export default function App(): React.ReactElement {
                   Stop
                 </button>
               ) : (
-                <button type="button" onClick={handleGenerate} className="btn-tab active">
+                <button type="button" onClick={handleGenerate} className="btn-generate">
                   Generate
                 </button>
               )}
@@ -1244,18 +1353,22 @@ export default function App(): React.ReactElement {
               {institution.subjects.length === 0 ? (
                 <div style={{ fontSize: 13, color: '#64748b' }}>No subjects added yet.</div>
               ) : (
-                institution.subjects.map((s) => (
-                  <div key={s.id} className="item-card">
-                    <div>
-                      <strong>
-                        {s.name} ({s.code})
-                      </strong>
-                      <div style={{ fontSize: 11, color: '#475569' }}>
-                        {getSubjectPeriodsPerWeek(institution, s.id)} periods/wk
+                institution.subjects.map((s) => {
+                  const assignedClasses = getSubjectClassNames(institution, s.id);
+                  return (
+                    <div key={s.id} className="item-card">
+                      <div>
+                        <strong>
+                          {s.name} ({s.code})
+                        </strong>
+                        <div style={{ fontSize: 11, color: '#475569' }}>
+                          {getSubjectPeriodsPerWeek(institution, s.id)} periods/wk
+                          {assignedClasses ? ` · ${assignedClasses}` : ''}
+                        </div>
                       </div>
                     </div>
-                  </div>
-                ))
+                  );
+                })
               )}
             </div>
           )}
@@ -1590,6 +1703,20 @@ export default function App(): React.ReactElement {
                 className="field-input"
                 style={{ width: 110 }}
               />
+              <select
+                value={subjectClassIdInput}
+                onChange={(e) => setSubjectClassIdInput(e.target.value)}
+                aria-label="Select class for subject"
+                className="field-select"
+                style={{ minWidth: 140 }}
+              >
+                <option value="ALL">All classes</option>
+                {draft.classes.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
               <button type="submit" className="btn-mode active-add">
                 Add Subject
               </button>
@@ -1661,6 +1788,7 @@ export default function App(): React.ReactElement {
                               pVal,
                               prev.classes,
                               prev.teachers,
+                              'ALL',
                             ),
                           }));
                         }}
