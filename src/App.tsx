@@ -203,6 +203,25 @@ const GENERATOR_STYLES = `
     gap: 8px;
     align-items: center;
   }
+  .empty-action-notice {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 11px 14px;
+    border-radius: 8px;
+    border: 1px dashed #cbd5e1;
+    background: #f8fafc;
+    color: #475569;
+    font-size: 13px;
+    font-weight: 500;
+  }
+  .empty-action-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 999px;
+    background: #94a3b8;
+    flex-shrink: 0;
+  }
   .btn-tab {
     padding: 7px 13px;
     min-height: 36px;
@@ -753,6 +772,15 @@ function buildSubjectRecord(
   };
 }
 
+function EmptyActionNotice({ message }: { message: string }): React.ReactElement {
+  return (
+    <div className="empty-action-notice" role="status">
+      <span className="empty-action-dot" aria-hidden="true" />
+      <span>{message}</span>
+    </div>
+  );
+}
+
 export default function App(): React.ReactElement {
   const [institution, setInstitution] = useState<Institution>(() => createBlankInstitution());
   const [lockedSlots, setLockedSlots] = useState<TimetableSlot[]>([]);
@@ -775,6 +803,8 @@ export default function App(): React.ReactElement {
   const [selectedRemoveTeacherId, setSelectedRemoveTeacherId] = useState<string>('');
   const [selectedEditSubjectId, setSelectedEditSubjectId] = useState<string>('');
   const [selectedRemoveSubjectId, setSelectedRemoveSubjectId] = useState<string>('');
+  const [selectedEditPeriodIdx, setSelectedEditPeriodIdx] = useState<string>('');
+  const [selectedRemovePeriodIdx, setSelectedRemovePeriodIdx] = useState<string>('');
 
   const [classNameInput, setClassNameInput] = useState<string>('');
   const [teacherNameInput, setTeacherNameInput] = useState<string>('');
@@ -962,6 +992,11 @@ export default function App(): React.ReactElement {
   };
 
   const handleSaveDraft = (): void => {
+    if (!hasDraftChanges) {
+      setValidationError('');
+      setStatusMessage('Nothing to save — no unsaved changes to apply.');
+      return;
+    }
     const normalized = normalizeInstitution(draft);
     setInstitution(normalized);
     setDraft(cloneInstitution(normalized));
@@ -982,6 +1017,8 @@ export default function App(): React.ReactElement {
     setSelectedRemoveTeacherId('');
     setSelectedEditSubjectId('');
     setSelectedRemoveSubjectId('');
+    setSelectedEditPeriodIdx('');
+    setSelectedRemovePeriodIdx('');
     setClassNameInput('');
     setTeacherNameInput('');
     setTeacherCodeInput('');
@@ -1142,7 +1179,7 @@ export default function App(): React.ReactElement {
     if (!file) return;
     const rows = parseSpreadsheetRows(await file.arrayBuffer());
     const names = rows
-      .map((r) => r.name || r.class || r.classname || r['class name'] || '')
+      .map((r) => r.classes || r.name || r.class || r.classname || r['class name'] || '')
       .map((s) => s.trim())
       .filter(Boolean);
     if (!names.length) {
@@ -1388,7 +1425,7 @@ export default function App(): React.ReactElement {
     setNewPeriodUnselectedDays([]);
   };
 
-  const handleRemovePeriod = (indexToRemove: number): void => {
+  const handleRemovePeriodAt = (indexToRemove: number): void => {
     const target = draft.config.periods[indexToRemove];
     if (!target) return;
     const remainingTeaching = draft.config.periods.filter(
@@ -1423,7 +1460,7 @@ export default function App(): React.ReactElement {
         },
         nextMap,
       );
-    }, `Removed "${target.label}" in draft — click Save.`);
+    }, `Removed "${target.label}" from draft — click Save.`);
   };
 
   const handleToggleDay = (day: WorkingDay): void => {
@@ -1484,6 +1521,18 @@ export default function App(): React.ReactElement {
     [draft.subjects, selectedRemoveSubjectId],
   );
 
+  const activeEditPeriodEntry = useMemo(() => {
+    const idx = Number(selectedEditPeriodIdx);
+    if (!Number.isInteger(idx) || idx < 0 || idx >= draft.config.periods.length) return null;
+    return { period: draft.config.periods[idx], idx };
+  }, [draft.config.periods, selectedEditPeriodIdx]);
+
+  const activeRemovePeriodEntry = useMemo(() => {
+    const idx = Number(selectedRemovePeriodIdx);
+    if (!Number.isInteger(idx) || idx < 0 || idx >= draft.config.periods.length) return null;
+    return { period: draft.config.periods[idx], idx };
+  }, [draft.config.periods, selectedRemovePeriodIdx]);
+
   const savedDisabledDaysByPeriod = useMemo(
     () => readDisabledDaysByPeriod(institution),
     [institution],
@@ -1528,7 +1577,7 @@ export default function App(): React.ReactElement {
     { id: 'teachers', label: `Teachers (${draft.teachers.length})` },
     { id: 'subjects', label: `Subjects (${draft.subjects.length})` },
     { id: 'days', label: 'Days' },
-    { id: 'periods', label: 'Periods' },
+    { id: 'periods', label: `Periods (${draft.config.periods.filter((p) => p.kind === 'teaching').length})` },
   ];
 
   return (
@@ -1767,14 +1816,14 @@ export default function App(): React.ReactElement {
             </div>
           </div>
 
-          {actionTab !== 'days' && actionTab !== 'periods' && (
+          {actionTab !== 'days' && (
             <div className="mode-bar">
               <button
                 type="button"
                 onClick={() => setActionMode('add')}
                 className={`btn-mode ${actionMode === 'add' ? 'active-add' : ''}`}
               >
-                Add / Upload
+                {actionTab === 'periods' ? 'Add Period' : 'Add / Upload'}
               </button>
               <button
                 type="button"
@@ -1818,75 +1867,83 @@ export default function App(): React.ReactElement {
           )}
 
           {actionTab === 'classes' && actionMode === 'edit' && (
-            <div className="action-form">
-              <select
-                value={selectedEditClassId}
-                onChange={(e) => setSelectedEditClassId(e.target.value)}
-                className="field-select"
-              >
-                <option value="">Select class to edit</option>
-                {draft.classes.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}
-                  </option>
-                ))}
-              </select>
-              {activeEditClass && (
-                <input
-                  type="text"
-                  value={activeEditClass.name}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    stageDraft((prev) => ({
-                      ...prev,
-                      classes: prev.classes.map((item) =>
-                        item.id === activeEditClass.id ? { ...item, name: val } : item,
-                      ),
-                    }));
-                  }}
-                  className="field-input"
-                />
-              )}
-            </div>
+            draft.classes.length === 0 ? (
+              <EmptyActionNotice message="Nothing to edit — no classes added yet." />
+            ) : (
+              <div className="action-form">
+                <select
+                  value={selectedEditClassId}
+                  onChange={(e) => setSelectedEditClassId(e.target.value)}
+                  className="field-select"
+                >
+                  <option value="">Select class to edit</option>
+                  {draft.classes.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+                {activeEditClass && (
+                  <input
+                    type="text"
+                    value={activeEditClass.name}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      stageDraft((prev) => ({
+                        ...prev,
+                        classes: prev.classes.map((item) =>
+                          item.id === activeEditClass.id ? { ...item, name: val } : item,
+                        ),
+                      }));
+                    }}
+                    className="field-input"
+                  />
+                )}
+              </div>
+            )
           )}
 
           {actionTab === 'classes' && actionMode === 'remove' && (
-            <div className="action-form">
-              <select
-                value={selectedRemoveClassId}
-                onChange={(e) => setSelectedRemoveClassId(e.target.value)}
-                className="field-select"
-              >
-                <option value="">Select class to remove</option>
-                {draft.classes.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}
-                  </option>
-                ))}
-              </select>
-              {activeRemoveClass && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    const target = activeRemoveClass;
-                    stageDraft(
-                      (prev) => ({
-                        ...prev,
-                        classes: prev.classes.filter((item) => item.id !== target.id),
-                        allocations: prev.allocations.filter(
-                          (a) => !a.target.classIds.includes(target.id),
-                        ),
-                      }),
-                      `Removed "${target.name}" from draft — click Save.`,
-                    );
-                    setSelectedRemoveClassId('');
-                  }}
-                  className="btn-remove-item"
+            draft.classes.length === 0 ? (
+              <EmptyActionNotice message="Nothing to remove — no classes added yet." />
+            ) : (
+              <div className="action-form">
+                <select
+                  value={selectedRemoveClassId}
+                  onChange={(e) => setSelectedRemoveClassId(e.target.value)}
+                  className="field-select"
                 >
-                  Remove
-                </button>
-              )}
-            </div>
+                  <option value="">Select class to remove</option>
+                  {draft.classes.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+                {activeRemoveClass && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = activeRemoveClass;
+                      stageDraft(
+                        (prev) => ({
+                          ...prev,
+                          classes: prev.classes.filter((item) => item.id !== target.id),
+                          allocations: prev.allocations.filter(
+                            (a) => !a.target.classIds.includes(target.id),
+                          ),
+                        }),
+                        `Removed "${target.name}" from draft — click Save.`,
+                      );
+                      setSelectedRemoveClassId('');
+                    }}
+                    className="btn-remove-item"
+                  >
+                    Remove
+                  </button>
+                )}
+              </div>
+            )
           )}
 
           {actionTab === 'teachers' && actionMode === 'add' && (
@@ -1922,93 +1979,101 @@ export default function App(): React.ReactElement {
           )}
 
           {actionTab === 'teachers' && actionMode === 'edit' && (
-            <div className="action-form">
-              <select
-                value={selectedTeacherId}
-                onChange={(e) => setSelectedTeacherId(e.target.value)}
-                className="field-select"
-              >
-                <option value="">Select teacher to edit</option>
-                {draft.teachers.map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {t.name} ({t.code})
-                  </option>
-                ))}
-              </select>
-              {activeTeacher && (
-                <>
-                  <input
-                    type="text"
-                    value={activeTeacher.name}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      stageDraft((prev) => ({
-                        ...prev,
-                        teachers: prev.teachers.map((t) =>
-                          t.id === activeTeacher.id ? { ...t, name: val } : t,
-                        ),
-                      }));
-                    }}
-                    className="field-input"
-                  />
-                  <input
-                    type="text"
-                    value={activeTeacher.code}
-                    onChange={(e) => {
-                      const val = e.target.value.toUpperCase();
-                      stageDraft((prev) => ({
-                        ...prev,
-                        teachers: prev.teachers.map((t) =>
-                          t.id === activeTeacher.id ? { ...t, code: val } : t,
-                        ),
-                      }));
-                    }}
-                    className="field-input"
-                    style={{ width: 90 }}
-                  />
-                </>
-              )}
-            </div>
+            draft.teachers.length === 0 ? (
+              <EmptyActionNotice message="Nothing to edit — no teachers added yet." />
+            ) : (
+              <div className="action-form">
+                <select
+                  value={selectedTeacherId}
+                  onChange={(e) => setSelectedTeacherId(e.target.value)}
+                  className="field-select"
+                >
+                  <option value="">Select teacher to edit</option>
+                  {draft.teachers.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.name} ({t.code})
+                    </option>
+                  ))}
+                </select>
+                {activeTeacher && (
+                  <>
+                    <input
+                      type="text"
+                      value={activeTeacher.name}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        stageDraft((prev) => ({
+                          ...prev,
+                          teachers: prev.teachers.map((t) =>
+                            t.id === activeTeacher.id ? { ...t, name: val } : t,
+                          ),
+                        }));
+                      }}
+                      className="field-input"
+                    />
+                    <input
+                      type="text"
+                      value={activeTeacher.code}
+                      onChange={(e) => {
+                        const val = e.target.value.toUpperCase();
+                        stageDraft((prev) => ({
+                          ...prev,
+                          teachers: prev.teachers.map((t) =>
+                            t.id === activeTeacher.id ? { ...t, code: val } : t,
+                          ),
+                        }));
+                      }}
+                      className="field-input"
+                      style={{ width: 90 }}
+                    />
+                  </>
+                )}
+              </div>
+            )
           )}
 
           {actionTab === 'teachers' && actionMode === 'remove' && (
-            <div className="action-form">
-              <select
-                value={selectedRemoveTeacherId}
-                onChange={(e) => setSelectedRemoveTeacherId(e.target.value)}
-                className="field-select"
-              >
-                <option value="">Select teacher to remove</option>
-                {draft.teachers.map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {t.name} ({t.code})
-                  </option>
-                ))}
-              </select>
-              {activeRemoveTeacher && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    const target = activeRemoveTeacher;
-                    stageDraft(
-                      (prev) => ({
-                        ...prev,
-                        teachers: prev.teachers.filter((item) => item.id !== target.id),
-                        allocations: prev.allocations.map((a) => ({
-                          ...a,
-                          teacherIds: a.teacherIds.filter((tid) => tid !== target.id),
-                        })),
-                      }),
-                      `Removed "${target.name}" from draft — click Save.`,
-                    );
-                    setSelectedRemoveTeacherId('');
-                  }}
-                  className="btn-remove-item"
+            draft.teachers.length === 0 ? (
+              <EmptyActionNotice message="Nothing to remove — no teachers added yet." />
+            ) : (
+              <div className="action-form">
+                <select
+                  value={selectedRemoveTeacherId}
+                  onChange={(e) => setSelectedRemoveTeacherId(e.target.value)}
+                  className="field-select"
                 >
-                  Remove
-                </button>
-              )}
-            </div>
+                  <option value="">Select teacher to remove</option>
+                  {draft.teachers.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.name} ({t.code})
+                    </option>
+                  ))}
+                </select>
+                {activeRemoveTeacher && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = activeRemoveTeacher;
+                      stageDraft(
+                        (prev) => ({
+                          ...prev,
+                          teachers: prev.teachers.filter((item) => item.id !== target.id),
+                          allocations: prev.allocations.map((a) => ({
+                            ...a,
+                            teacherIds: a.teacherIds.filter((tid) => tid !== target.id),
+                          })),
+                        }),
+                        `Removed "${target.name}" from draft — click Save.`,
+                      );
+                      setSelectedRemoveTeacherId('');
+                    }}
+                    className="btn-remove-item"
+                  >
+                    Remove
+                  </button>
+                )}
+              </div>
+            )
           )}
 
           {actionTab === 'subjects' && actionMode === 'add' && (
@@ -2069,116 +2134,124 @@ export default function App(): React.ReactElement {
           )}
 
           {actionTab === 'subjects' && actionMode === 'edit' && (
-            <div className="action-form">
-              <select
-                value={selectedEditSubjectId}
-                onChange={(e) => setSelectedEditSubjectId(e.target.value)}
-                className="field-select"
-              >
-                <option value="">Select subject to edit</option>
-                {draft.subjects.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name} ({s.code})
-                  </option>
-                ))}
-              </select>
-              {activeEditSubject && (
-                <>
-                  <input
-                    type="text"
-                    value={activeEditSubject.name}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      stageDraft((prev) => ({
-                        ...prev,
-                        subjects: prev.subjects.map((item) =>
-                          item.id === activeEditSubject.id ? { ...item, name: val } : item,
-                        ),
-                      }));
-                    }}
-                    className="field-input"
-                  />
-                  <input
-                    type="text"
-                    value={activeEditSubject.code}
-                    onChange={(e) => {
-                      const val = e.target.value.toUpperCase();
-                      stageDraft((prev) => ({
-                        ...prev,
-                        subjects: prev.subjects.map((item) =>
-                          item.id === activeEditSubject.id ? { ...item, code: val } : item,
-                        ),
-                      }));
-                    }}
-                    className="field-input"
-                    style={{ width: 80 }}
-                  />
-                  <input
-                    type="number"
-                    min={1}
-                    max={40}
-                    value={getSubjectPeriodsPerWeek(draft, activeEditSubject.id)}
-                    onChange={(e) => {
-                      const pVal = clampPeriods(e.target.value, DEFAULT_SUBJECT_PERIODS);
-                      stageDraft((prev) => ({
-                        ...prev,
-                        allocations: upsertSubjectAllocation(
-                          prev.allocations,
-                          activeEditSubject.id,
-                          pVal,
-                          prev.classes,
-                          prev.teachers,
-                          '',
-                        ),
-                      }));
-                    }}
-                    className="field-input"
-                    style={{ width: 80 }}
-                  />
-                </>
-              )}
-            </div>
+            draft.subjects.length === 0 ? (
+              <EmptyActionNotice message="Nothing to edit — no subjects added yet." />
+            ) : (
+              <div className="action-form">
+                <select
+                  value={selectedEditSubjectId}
+                  onChange={(e) => setSelectedEditSubjectId(e.target.value)}
+                  className="field-select"
+                >
+                  <option value="">Select subject to edit</option>
+                  {draft.subjects.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name} ({s.code})
+                    </option>
+                  ))}
+                </select>
+                {activeEditSubject && (
+                  <>
+                    <input
+                      type="text"
+                      value={activeEditSubject.name}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        stageDraft((prev) => ({
+                          ...prev,
+                          subjects: prev.subjects.map((item) =>
+                            item.id === activeEditSubject.id ? { ...item, name: val } : item,
+                          ),
+                        }));
+                      }}
+                      className="field-input"
+                    />
+                    <input
+                      type="text"
+                      value={activeEditSubject.code}
+                      onChange={(e) => {
+                        const val = e.target.value.toUpperCase();
+                        stageDraft((prev) => ({
+                          ...prev,
+                          subjects: prev.subjects.map((item) =>
+                            item.id === activeEditSubject.id ? { ...item, code: val } : item,
+                          ),
+                        }));
+                      }}
+                      className="field-input"
+                      style={{ width: 80 }}
+                    />
+                    <input
+                      type="number"
+                      min={1}
+                      max={40}
+                      value={getSubjectPeriodsPerWeek(draft, activeEditSubject.id)}
+                      onChange={(e) => {
+                        const pVal = clampPeriods(e.target.value, DEFAULT_SUBJECT_PERIODS);
+                        stageDraft((prev) => ({
+                          ...prev,
+                          allocations: upsertSubjectAllocation(
+                            prev.allocations,
+                            activeEditSubject.id,
+                            pVal,
+                            prev.classes,
+                            prev.teachers,
+                            '',
+                          ),
+                        }));
+                      }}
+                      className="field-input"
+                      style={{ width: 80 }}
+                    />
+                  </>
+                )}
+              </div>
+            )
           )}
 
           {actionTab === 'subjects' && actionMode === 'remove' && (
-            <div className="action-form">
-              <select
-                value={selectedRemoveSubjectId}
-                onChange={(e) => setSelectedRemoveSubjectId(e.target.value)}
-                className="field-select"
-              >
-                <option value="">Select subject to remove</option>
-                {draft.subjects.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name} ({s.code})
-                  </option>
-                ))}
-              </select>
-              {activeRemoveSubject && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    const target = activeRemoveSubject;
-                    stageDraft(
-                      (prev) => ({
-                        ...prev,
-                        subjects: prev.subjects.filter((item) => item.id !== target.id),
-                        allocations: prev.allocations.filter((a) => a.subjectId !== target.id),
-                        teachers: prev.teachers.map((t) => ({
-                          ...t,
-                          subjectIds: t.subjectIds.filter((sid) => sid !== target.id),
-                        })),
-                      }),
-                      `Removed "${target.name}" from draft — click Save.`,
-                    );
-                    setSelectedRemoveSubjectId('');
-                  }}
-                  className="btn-remove-item"
+            draft.subjects.length === 0 ? (
+              <EmptyActionNotice message="Nothing to remove — no subjects added yet." />
+            ) : (
+              <div className="action-form">
+                <select
+                  value={selectedRemoveSubjectId}
+                  onChange={(e) => setSelectedRemoveSubjectId(e.target.value)}
+                  className="field-select"
                 >
-                  Remove
-                </button>
-              )}
-            </div>
+                  <option value="">Select subject to remove</option>
+                  {draft.subjects.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name} ({s.code})
+                    </option>
+                  ))}
+                </select>
+                {activeRemoveSubject && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = activeRemoveSubject;
+                      stageDraft(
+                        (prev) => ({
+                          ...prev,
+                          subjects: prev.subjects.filter((item) => item.id !== target.id),
+                          allocations: prev.allocations.filter((a) => a.subjectId !== target.id),
+                          teachers: prev.teachers.map((t) => ({
+                            ...t,
+                            subjectIds: t.subjectIds.filter((sid) => sid !== target.id),
+                          })),
+                        }),
+                        `Removed "${target.name}" from draft — click Save.`,
+                      );
+                      setSelectedRemoveSubjectId('');
+                    }}
+                    className="btn-remove-item"
+                  >
+                    Remove
+                  </button>
+                )}
+              </div>
+            )
           )}
 
           {actionTab === 'days' && (
@@ -2200,7 +2273,7 @@ export default function App(): React.ReactElement {
             </div>
           )}
 
-          {actionTab === 'periods' && (
+          {actionTab === 'periods' && actionMode === 'add' && (
             <div>
               <form onSubmit={handleAddPeriod} className="action-form" style={{ marginBottom: 14 }}>
                 <select
@@ -2289,6 +2362,168 @@ export default function App(): React.ReactElement {
               </div>
             </div>
           )}
+
+          {actionTab === 'periods' && actionMode === 'edit' && (
+            draft.config.periods.length === 0 ? (
+              <EmptyActionNotice message="Nothing to edit — no periods added yet." />
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                <div className="action-form">
+                  <select
+                    value={selectedEditPeriodIdx}
+                    onChange={(e) => setSelectedEditPeriodIdx(e.target.value)}
+                    className="field-select"
+                  >
+                    <option value="">Select period to edit</option>
+                    {draft.config.periods.map((p, idx) => (
+                      <option key={`${idx}_${p.label}`} value={String(idx)}>
+                        {p.label} ({p.kind === 'break' ? 'Break' : 'Teaching'} · {p.startTime} - {p.endTime})
+                      </option>
+                    ))}
+                  </select>
+                  {activeEditPeriodEntry && (
+                    <>
+                      <select
+                        value={activeEditPeriodEntry.period.kind}
+                        onChange={(e) => {
+                          const nextKind = e.target.value as PeriodKind;
+                          const targetIdx = activeEditPeriodEntry.idx;
+                          stageDraft((prev) => ({
+                            ...prev,
+                            config: {
+                              ...prev.config,
+                              periods: prev.config.periods.map((item, i) =>
+                                i === targetIdx ? { ...item, kind: nextKind } : item,
+                              ),
+                            },
+                          }));
+                        }}
+                        className="field-select"
+                      >
+                        <option value="teaching">Teaching Period</option>
+                        <option value="break">Break</option>
+                      </select>
+                      <input
+                        type="text"
+                        value={activeEditPeriodEntry.period.label}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          const targetIdx = activeEditPeriodEntry.idx;
+                          stageDraft((prev) => ({
+                            ...prev,
+                            config: {
+                              ...prev.config,
+                              periods: prev.config.periods.map((item, i) =>
+                                i === targetIdx ? { ...item, label: val } : item,
+                              ),
+                            },
+                          }));
+                        }}
+                        placeholder="Period label"
+                        className="field-input"
+                      />
+                      <input
+                        type="time"
+                        value={activeEditPeriodEntry.period.startTime}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          const targetIdx = activeEditPeriodEntry.idx;
+                          stageDraft((prev) => ({
+                            ...prev,
+                            config: {
+                              ...prev.config,
+                              periods: prev.config.periods.map((item, i) =>
+                                i === targetIdx ? { ...item, startTime: val } : item,
+                              ),
+                            },
+                          }));
+                        }}
+                        className="field-input"
+                      />
+                      <input
+                        type="time"
+                        value={activeEditPeriodEntry.period.endTime}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          const targetIdx = activeEditPeriodEntry.idx;
+                          stageDraft((prev) => ({
+                            ...prev,
+                            config: {
+                              ...prev.config,
+                              periods: prev.config.periods.map((item, i) =>
+                                i === targetIdx ? { ...item, endTime: val } : item,
+                              ),
+                            },
+                          }));
+                        }}
+                        className="field-input"
+                      />
+                    </>
+                  )}
+                </div>
+
+                {activeEditPeriodEntry && (
+                  <div className="period-day-unselect-box">
+                    <span className="period-day-unselect-title">
+                      Unselect specific days for &ldquo;{activeEditPeriodEntry.period.label}&rdquo;:
+                    </span>
+                    <div className="period-day-chips">
+                      {draft.config.workingDays.map((d) => {
+                        const pKey = getPeriodKey(
+                          activeEditPeriodEntry.period,
+                          activeEditPeriodEntry.idx,
+                        );
+                        const unselected = (draftDisabledDaysByPeriod[pKey] ?? []).includes(d);
+                        return (
+                          <button
+                            key={d}
+                            type="button"
+                            onClick={() => toggleExistingPeriodDisabledDay(pKey, d)}
+                            className={`period-day-chip ${unselected ? 'unselected' : ''}`}
+                          >
+                            {unselected ? `✕ ${d}` : d}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )
+          )}
+
+          {actionTab === 'periods' && actionMode === 'remove' && (
+            draft.config.periods.length === 0 ? (
+              <EmptyActionNotice message="Nothing to remove — no periods added yet." />
+            ) : (
+              <div className="action-form">
+                <select
+                  value={selectedRemovePeriodIdx}
+                  onChange={(e) => setSelectedRemovePeriodIdx(e.target.value)}
+                  className="field-select"
+                >
+                  <option value="">Select period to remove</option>
+                  {draft.config.periods.map((p, idx) => (
+                    <option key={`${idx}_${p.label}`} value={String(idx)}>
+                      {p.label} ({p.kind === 'break' ? 'Break' : 'Teaching'} · {p.startTime} - {p.endTime})
+                    </option>
+                  ))}
+                </select>
+                {activeRemovePeriodEntry && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleRemovePeriodAt(activeRemovePeriodEntry.idx);
+                      setSelectedRemovePeriodIdx('');
+                    }}
+                    className="btn-remove-item"
+                  >
+                    Remove
+                  </button>
+                )}
+              </div>
+            )
+          )}
         </section>
 
         <section className="generator-section">
@@ -2320,11 +2555,11 @@ export default function App(): React.ReactElement {
           </div>
 
           {advancedTab === 'concessions' && (
-            <div className="adv-grid">
-              {draft.teachers.length === 0 ? (
-                <div style={{ fontSize: 13, color: '#64748b' }}>No teachers added yet.</div>
-              ) : (
-                draft.teachers.map((t) => {
+            draft.teachers.length === 0 ? (
+              <EmptyActionNotice message="Nothing to configure — no teachers added yet." />
+            ) : (
+              <div className="adv-grid">
+                {draft.teachers.map((t) => {
                   const pCount = draft.config.periods.length;
                   const dCount = draft.config.workingDays.length;
                   return (
@@ -2459,17 +2694,17 @@ export default function App(): React.ReactElement {
                       )}
                     </div>
                   );
-                })
-              )}
-            </div>
+                })}
+              </div>
+            )
           )}
 
           {advancedTab === 'blocking' && (
-            <div className="adv-grid">
-              {draft.allocations.length === 0 ? (
-                <div style={{ fontSize: 13, color: '#64748b' }}>No lesson allocations added yet.</div>
-              ) : (
-                draft.allocations.map((alloc) => {
+            draft.allocations.length === 0 ? (
+              <EmptyActionNotice message="Nothing to block — no lesson allocations added yet." />
+            ) : (
+              <div className="adv-grid">
+                {draft.allocations.map((alloc) => {
                   const sub = draft.subjects.find((s) => s.id === alloc.subjectId);
                   return (
                     <div key={alloc.id} className="adv-card">
@@ -2504,9 +2739,9 @@ export default function App(): React.ReactElement {
                       </label>
                     </div>
                   );
-                })
-              )}
-            </div>
+                })}
+              </div>
+            )
           )}
         </section>
 
