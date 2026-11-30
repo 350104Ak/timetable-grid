@@ -33,6 +33,31 @@ const PHASE_LABEL: Record<string, string> = {
 };
 
 const LAYOUT_STYLES = `
+  @keyframes subtleShake {
+    0%, 100% { transform: translateX(0); }
+    18% { transform: translateX(-7px) rotate(-0.4deg); }
+    36% { transform: translateX(7px) rotate(0.4deg); }
+    54% { transform: translateX(-5px); }
+    72% { transform: translateX(5px); }
+    90% { transform: translateX(-2px); }
+  }
+
+  @keyframes smoothReveal {
+    from {
+      opacity: 0;
+      transform: translateY(-8px) scale(0.99);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+    }
+  }
+
+  @keyframes pulseAttention {
+    0%, 100% { box-shadow: 0 0 0 0 rgba(5, 150, 105, 0.35); }
+    50% { box-shadow: 0 0 0 6px rgba(5, 150, 105, 0); }
+  }
+
   .planner-shell {
     max-width: 1280px;
     margin: 0 auto;
@@ -44,10 +69,15 @@ const LAYOUT_STYLES = `
   .planner-section {
     background: #ffffff;
     border: 1px solid #cbd5e1;
-    border-radius: 8px;
+    border-radius: 10px;
     padding: 18px 20px;
     margin-bottom: 20px;
-    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05);
+    transition: border-color 0.2s ease, box-shadow 0.2s ease, transform 0.2s ease;
+  }
+  .planner-section:hover {
+    border-color: #94a3b8;
+    box-shadow: 0 6px 18px rgba(15, 23, 42, 0.06);
   }
   .section-header-bar {
     display: flex;
@@ -88,11 +118,21 @@ const LAYOUT_STYLES = `
     background: #ffffff;
     color: #0f172a;
     cursor: pointer;
+    transition: all 0.16s ease;
+  }
+  .btn-tab:hover {
+    background: #f1f5f9;
+    border-color: #64748b;
+    transform: translateY(-1px);
+  }
+  .btn-tab:active {
+    transform: scale(0.97);
   }
   .btn-tab.active {
     background: #0f172a;
     color: #ffffff;
     border-color: #0f172a;
+    box-shadow: 0 2px 6px rgba(15, 23, 42, 0.18);
   }
   .mode-bar {
     display: flex;
@@ -100,23 +140,35 @@ const LAYOUT_STYLES = `
     gap: 8px;
     padding: 10px 12px;
     background: #f1f5f9;
-    border-radius: 6px;
+    border-radius: 8px;
     margin-bottom: 14px;
   }
   .btn-mode {
     padding: 6px 12px;
     font-size: 12px;
     font-weight: 600;
-    border-radius: 5px;
+    border-radius: 6px;
     border: 1px solid #cbd5e1;
     background: #ffffff;
     color: #1e293b;
     cursor: pointer;
+    transition: all 0.16s ease;
+  }
+  .btn-mode:hover {
+    transform: translateY(-1px);
+    box-shadow: 0 2px 6px rgba(15, 23, 42, 0.08);
+  }
+  .btn-mode:active {
+    transform: scale(0.97);
   }
   .btn-mode.active-add {
     background: #059669;
     border-color: #059669;
     color: #ffffff;
+  }
+  .btn-mode.active-add:hover {
+    background: #047857;
+    border-color: #047857;
   }
   .btn-mode.active-remove {
     background: #dc2626;
@@ -128,15 +180,40 @@ const LAYOUT_STYLES = `
     border-color: #4f46e5;
     color: #ffffff;
   }
+  .pulse-save {
+    animation: pulseAttention 1.6s infinite;
+  }
+  .btn-shake {
+    animation: subtleShake 0.45s cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
+    background: #b91c1c !important;
+    border-color: #b91c1c !important;
+    color: #ffffff !important;
+  }
+  .validation-alert-box {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 14px;
+    padding: 14px 16px;
+    margin-bottom: 18px;
+    border-radius: 10px;
+    border: 1px solid #f59e0b;
+    border-left: 5px solid #d97706;
+    background: linear-gradient(135deg, #fffbeb 0%, #fef3c7 100%);
+    color: #78350f;
+    box-shadow: 0 8px 20px rgba(217, 119, 6, 0.14);
+    animation: smoothReveal 0.25s ease-out forwards, subtleShake 0.42s ease-in-out;
+  }
   .unsaved-note {
-    padding: 8px 12px;
+    padding: 9px 12px;
     margin-bottom: 14px;
-    border-radius: 6px;
+    border-radius: 7px;
     border: 1px solid #fcd34d;
     background: #fffbeb;
     color: #92400e;
     font-size: 12px;
     font-weight: 600;
+    animation: smoothReveal 0.2s ease-out forwards;
   }
   .confirm-reset-box {
     display: flex;
@@ -152,6 +229,7 @@ const LAYOUT_STYLES = `
     color: #7f1d1d;
     font-size: 13px;
     font-weight: 600;
+    animation: smoothReveal 0.2s ease-out forwards;
   }
   .card-grid {
     display: grid;
@@ -163,11 +241,19 @@ const LAYOUT_STYLES = `
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    padding: 8px 12px;
+    padding: 10px 12px;
     border: 1px solid #e2e8f0;
-    border-radius: 6px;
+    border-radius: 8px;
     background: #f8fafc;
     font-size: 13px;
+    transition: all 0.16s ease;
+    animation: smoothReveal 0.2s ease-out forwards;
+  }
+  .item-card:hover {
+    border-color: #cbd5e1;
+    background: #ffffff;
+    transform: translateY(-1px);
+    box-shadow: 0 3px 10px rgba(15, 23, 42, 0.05);
   }
   .subject-edit-card {
     display: flex;
@@ -179,6 +265,11 @@ const LAYOUT_STYLES = `
     border-radius: 8px;
     background: #f8fafc;
     font-size: 12px;
+    transition: all 0.16s ease;
+  }
+  .subject-edit-card:hover {
+    border-color: #94a3b8;
+    background: #ffffff;
   }
   .days-grid {
     display: grid;
@@ -197,6 +288,14 @@ const LAYOUT_STYLES = `
     cursor: pointer;
     background: #ffffff;
     color: #0f172a;
+    transition: all 0.16s ease;
+  }
+  .day-toggle-btn:hover {
+    transform: translateY(-1px);
+    box-shadow: 0 3px 8px rgba(15, 23, 42, 0.06);
+  }
+  .day-toggle-btn:active {
+    transform: scale(0.98);
   }
   .day-toggle-btn.active-day {
     border-color: #059669;
@@ -209,18 +308,23 @@ const LAYOUT_STYLES = `
     color: #64748b;
   }
   .btn-remove-item {
-    padding: 4px 10px;
+    padding: 5px 10px;
     font-size: 12px;
     font-weight: 600;
-    border-radius: 5px;
+    border-radius: 6px;
     border: 1px solid #fca5a5;
     background: #fef2f2;
     color: #b91c1c;
     cursor: pointer;
     white-space: nowrap;
+    transition: all 0.15s ease;
   }
   .btn-remove-item:hover {
     background: #fee2e2;
+    transform: translateY(-1px);
+  }
+  .btn-remove-item:active {
+    transform: scale(0.96);
   }
   .matrix-table {
     width: 100%;
@@ -237,6 +341,9 @@ const LAYOUT_STYLES = `
     background: #f1f5f9;
     font-weight: 700;
     text-align: center;
+  }
+  .reveal-panel {
+    animation: smoothReveal 0.28s ease-out forwards;
   }
 `;
 
@@ -425,6 +532,14 @@ export default function App() {
   const [notice, setNotice] = useState<string>('');
   const [confirmResetOpen, setConfirmResetOpen] = useState<boolean>(false);
 
+  // Professional empty-generate validation state
+  const [generateWarning, setGenerateWarning] = useState<{
+    title: string;
+    missing: string[];
+    targetTab: 'classes' | 'teachers' | 'subjects';
+  } | null>(null);
+  const [shakeGenerateBtn, setShakeGenerateBtn] = useState<boolean>(false);
+
   const [actionsDraft, setActionsDraft] = useState<Institution>(() => cloneInstitution(institution));
   const [hasUnsavedActions, setHasUnsavedActions] = useState<boolean>(false);
 
@@ -476,8 +591,46 @@ export default function App() {
 
   const handleGenerate = () => {
     setConfirmResetOpen(false);
+    setNotice('');
+
+    const missing: string[] = [];
+    let firstMissingTab: 'classes' | 'teachers' | 'subjects' = 'classes';
+
+    if (institution.classes.length === 0) {
+      missing.push('Classes');
+      firstMissingTab = 'classes';
+    }
+    if (institution.teachers.length === 0) {
+      missing.push('Teachers');
+      if (missing.length === 1) firstMissingTab = 'teachers';
+    }
+    if (institution.subjects.length === 0) {
+      missing.push('Subjects');
+      if (missing.length === 1) firstMissingTab = 'subjects';
+    }
+
+    if (missing.length > 0) {
+      setGenerateWarning({
+        title: 'Cannot generate timetable yet — required setup data is missing',
+        missing,
+        targetTab: firstMissingTab,
+      });
+      setShakeGenerateBtn(true);
+      setTimeout(() => setShakeGenerateBtn(false), 500);
+      return;
+    }
+
+    setGenerateWarning(null);
     discardUnsavedChanges('Unsaved changes discarded before generating.');
     solver.start({ institution, lockedSlots });
+  };
+
+  const handleQuickJumpToMissingSetup = (tab: 'classes' | 'teachers' | 'subjects') => {
+    setActionEntity(tab);
+    setActionMode('add');
+    setGenerateWarning(null);
+    const el = document.getElementById('actions-section');
+    el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
   const handleSaveActions = () => {
@@ -492,6 +645,7 @@ export default function App() {
     };
     setInstitution(normalized);
     syncDraftsFromCommitted(normalized);
+    setGenerateWarning(null);
     setNotice('Changes saved.');
   };
 
@@ -1025,6 +1179,7 @@ export default function App() {
     setNewSubjectName('');
     setNewSubjectCode('');
     setNewSubjectPeriods('');
+    setGenerateWarning(null);
     setConfirmResetOpen(false);
     setNotice('All entered details have been cleared.');
   };
@@ -1046,7 +1201,11 @@ export default function App() {
 
           <div className="tab-row">
             {!solver.isRunning ? (
-              <button type="button" onClick={handleGenerate} className="btn-tab active">
+              <button
+                type="button"
+                onClick={handleGenerate}
+                className={`btn-tab active ${shakeGenerateBtn ? 'btn-shake' : ''}`}
+              >
                 Generate
               </button>
             ) : (
@@ -1068,6 +1227,82 @@ export default function App() {
         </div>
       </header>
 
+      {generateWarning && (
+        <div className="validation-alert-box" role="alert">
+          <div style={{ display: 'flex', alignItems: 'flex-start', gap: 12 }}>
+            <span
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                width: 26,
+                height: 26,
+                borderRadius: '50%',
+                background: '#f59e0b',
+                color: '#ffffff',
+                fontWeight: 800,
+                fontSize: 14,
+                flexShrink: 0,
+                marginTop: 1,
+              }}
+            >
+              !
+            </span>
+            <div>
+              <div style={{ fontWeight: 700, fontSize: 14, marginBottom: 4 }}>
+                {generateWarning.title}
+              </div>
+              <div style={{ fontSize: 13, marginBottom: 10 }}>
+                Please add at least one item in:{' '}
+                <strong>{generateWarning.missing.join(', ')}</strong>, and click <strong>Save</strong> before generating.
+              </div>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                {generateWarning.missing.map((item) => {
+                  const tabKey =
+                    item === 'Classes' ? 'classes' : item === 'Teachers' ? 'teachers' : 'subjects';
+                  return (
+                    <button
+                      key={item}
+                      type="button"
+                      onClick={() => handleQuickJumpToMissingSetup(tabKey)}
+                      style={{
+                        padding: '5px 11px',
+                        fontSize: 12,
+                        fontWeight: 700,
+                        borderRadius: 6,
+                        border: '1px solid #d97706',
+                        background: '#ffffff',
+                        color: '#92400e',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      + Add {item}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setGenerateWarning(null)}
+            aria-label="Dismiss warning"
+            style={{
+              background: 'transparent',
+              border: 'none',
+              color: '#92400e',
+              fontWeight: 700,
+              fontSize: 16,
+              cursor: 'pointer',
+              padding: '2px 6px',
+            }}
+          >
+            ✕
+          </button>
+        </div>
+      )}
+
       {confirmResetOpen && (
         <div className="confirm-reset-box" role="alertdialog" aria-label="Confirm Reset">
           <span>
@@ -1086,10 +1321,11 @@ export default function App() {
 
       {notice && (
         <div
+          className="reveal-panel"
           style={{
             padding: '10px 14px',
             marginBottom: 18,
-            borderRadius: 6,
+            borderRadius: 8,
             border: '1px solid #86efac',
             background: '#f0fdf4',
             color: '#166534',
@@ -1209,7 +1445,7 @@ export default function App() {
         )}
       </section>
 
-      <section className="planner-section">
+      <section id="actions-section" className="planner-section">
         <div className="section-header-bar">
           <h2 className="section-heading">Actions</h2>
           <div className="tab-row">
@@ -1234,7 +1470,11 @@ export default function App() {
               </button>
             ))}
 
-            <button type="button" onClick={handleSaveActions} className="btn-mode active-add">
+            <button
+              type="button"
+              onClick={handleSaveActions}
+              className={`btn-mode active-add ${hasUnsavedActions ? 'pulse-save' : ''}`}
+            >
               Save
             </button>
           </div>
@@ -1465,6 +1705,7 @@ export default function App() {
                                       background: isMine ? '#4f46e5' : isTakenByOther ? '#f1f5f9' : '#ffffff',
                                       color: isMine ? '#ffffff' : isTakenByOther ? '#94a3b8' : '#0f172a',
                                       textDecoration: isTakenByOther ? 'line-through' : 'none',
+                                      transition: 'all 0.14s ease',
                                     }}
                                   >
                                     <span>
@@ -1667,14 +1908,14 @@ export default function App() {
       </section>
 
       {progress && solver.isRunning && (
-        <section className="planner-section">
+        <section className="planner-section reveal-panel">
           <h2 className="section-heading">Generation Progress</h2>
           <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13, marginTop: 8 }}>
             <span>{PHASE_LABEL[progress.phase] ?? progress.phase}</span>
             <span>{(progress.elapsedMs / 1000).toFixed(1)} s</span>
           </div>
           <div style={{ height: 8, background: '#e2e8f0', borderRadius: 4, overflow: 'hidden', margin: '8px 0' }}>
-            <div style={{ width: `${pct}%`, height: '100%', background: '#4f46e5' }} />
+            <div style={{ width: `${pct}%`, height: '100%', background: '#4f46e5', transition: 'width 0.25s ease' }} />
           </div>
           <p style={{ margin: 0, fontSize: 13, color: '#475569' }}>
             {progress.placedSessions}/{progress.totalSessions} sessions placed, soft cost {progress.softCost.toFixed(1)}{' '}
@@ -1685,7 +1926,7 @@ export default function App() {
       )}
 
       {result && (
-        <section className="planner-section">
+        <section className="planner-section reveal-panel">
           <h2 className="section-heading">Generation Summary</h2>
           <p style={{ fontWeight: 600, marginTop: 8 }}>
             {result.status === 'complete' ? 'Complete timetable' : 'Partial timetable'} in{' '}
