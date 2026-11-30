@@ -15,6 +15,7 @@ import type {
 import { useTimetableSolver } from './hooks/useTimetableSolver';
 
 type WorkingDay = Institution['config']['workingDays'][number];
+type BlockSizeValue = LessonAllocation['blockSize'];
 
 const ALL_DAYS: WorkingDay[] = [
   'Monday',
@@ -341,6 +342,11 @@ function clampLimit(val: unknown, min: number, max: number, fallback: number): n
   return Math.min(max, Math.max(min, Math.round(n)));
 }
 
+function toBlockSize(val: unknown): BlockSizeValue {
+  const clamped = clampLimit(val, 1, 3, 1);
+  return clamped as BlockSizeValue;
+}
+
 function makeAvailability(daysCount: number, periodsCount: number, value = true): boolean[][] {
   return Array.from({ length: Math.max(1, daysCount) }, () =>
     Array.from({ length: periodsCount }, () => value),
@@ -614,7 +620,7 @@ export default function App(): React.ReactElement {
           teacherIds: [matchedTeacher.id],
           target: { classIds: [classId], subBatchIds: [] },
           periodsPerWeek: clampPeriods(existingPeriods, DEFAULT_SUBJECT_PERIODS),
-          blockSize: 1,
+          blockSize: toBlockSize(1),
         },
       ];
     });
@@ -644,7 +650,7 @@ export default function App(): React.ReactElement {
         teacherIds: [firstTeacher],
         target: { classIds: [firstClass], subBatchIds: [] },
         periodsPerWeek: clamped,
-        blockSize: 1,
+        blockSize: toBlockSize(1),
       },
     ];
   };
@@ -962,7 +968,7 @@ export default function App(): React.ReactElement {
 
   const constraintEntries = useMemo(
     () =>
-      Object.entries(draft.constraints as Record<string, unknown>).filter(
+      Object.entries(draft.constraints as unknown as Record<string, unknown>).filter(
         ([, v]) => typeof v === 'boolean',
       ) as [string, boolean][],
     [draft.constraints],
@@ -1875,13 +1881,10 @@ export default function App(): React.ReactElement {
                     <strong>{sub?.name ?? alloc.subjectId}</strong>
                     <label style={{ fontSize: 12, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                       <span>Block Size</span>
-                      <input
-                        type="number"
-                        min={1}
-                        max={6}
-                        value={alloc.blockSize ?? 1}
+                      <select
+                        value={String(alloc.blockSize ?? 1)}
                         onChange={(e) => {
-                          const val = clampLimit(e.target.value, 1, 6, 1);
+                          const val = toBlockSize(e.target.value);
                           setDraft((prev) => ({
                             ...prev,
                             allocations: prev.allocations.map((item) =>
@@ -1890,9 +1893,13 @@ export default function App(): React.ReactElement {
                           }));
                           setIsDirty(true);
                         }}
-                        className="field-input"
-                        style={{ width: 72 }}
-                      />
+                        className="field-select"
+                        style={{ width: 84 }}
+                      >
+                        <option value="1">1</option>
+                        <option value="2">2</option>
+                        <option value="3">3</option>
+                      </select>
                     </label>
                   </div>
                 );
