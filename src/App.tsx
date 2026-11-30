@@ -30,6 +30,9 @@ const ALL_DAYS: WorkingDay[] = [
 const DEFAULT_SUBJECT_PERIODS = 4;
 const DEFAULT_MAX_CONSECUTIVE = 1;
 
+const STORAGE_INSTITUTION_KEY = 'timetable_grid_institution_v1';
+const STORAGE_LOCKED_SLOTS_KEY = 'timetable_grid_locked_slots_v1';
+
 type ListTab = 'classes' | 'teachers' | 'subjects' | 'days' | 'periods';
 type ActionTab = 'classes' | 'teachers' | 'subjects' | 'days' | 'periods';
 type ActionMode = 'add' | 'remove' | 'edit';
@@ -665,21 +668,87 @@ function reindexPeriods(periods: PeriodDefinition[]): PeriodDefinition[] {
 }
 
 function normalizeInstitution(raw: Institution): Institution {
-  const pCount = raw.config.periods.length;
-  const dCount = raw.config.workingDays.length;
+  const pCount = raw.config?.periods?.length ?? 0;
+  const workingDays = Array.isArray(raw.config?.workingDays) && raw.config.workingDays.length > 0
+    ? raw.config.workingDays
+    : (['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'] as WorkingDay[]);
+  const dCount = workingDays.length;
   const cloned = structuredClone(raw);
   return {
     ...cloned,
     config: {
       ...cloned.config,
-      periods: reindexPeriods(cloned.config.periods),
-      halfDayStartPeriod: Math.min(cloned.config.halfDayStartPeriod ?? 0, pCount),
+      workingDays,
+      periods: reindexPeriods(Array.isArray(cloned.config?.periods) ? cloned.config.periods : []),
+      halfDayStartPeriod: Math.min(cloned.config?.halfDayStartPeriod ?? 0, pCount),
     },
-    teachers: cloned.teachers.map((t) => ({
+    classes: Array.isArray(cloned.classes) ? cloned.classes : [],
+    subBatches: Array.isArray(cloned.subBatches) ? cloned.subBatches : [],
+    subjects: Array.isArray(cloned.subjects) ? cloned.subjects : [],
+    teachers: (Array.isArray(cloned.teachers) ? cloned.teachers : []).map((t) => ({
       ...t,
+      maxConsecutivePeriods: clampLimit(
+        t.maxConsecutivePeriods,
+        1,
+        10,
+        DEFAULT_MAX_CONSECUTIVE,
+      ),
       availability: resizeAvailability(t.availability, dCount, pCount),
     })),
+    rooms: Array.isArray(cloned.rooms) ? cloned.rooms : [],
+    allocations: Array.isArray(cloned.allocations) ? cloned.allocations : [],
+    parallelBlocks: Array.isArray(cloned.parallelBlocks) ? cloned.parallelBlocks : [],
   };
+}
+
+function loadSavedInstitution(): Institution {
+  try {
+    const raw = window.localStorage.getItem(STORAGE_INSTITUTION_KEY);
+    if (!raw) return createBlankInstitution();
+    const parsed = JSON.parse(raw) as Institution;
+    if (!parsed || typeof parsed !== 'object' || !parsed.config) {
+      return createBlankInstitution();
+    }
+    return normalizeInstitution(parsed);
+  } catch {
+    return createBlankInstitution();
+  }
+}
+
+function saveInstitutionToStorage(inst: Institution): void {
+  try {
+    window.localStorage.setItem(STORAGE_INSTITUTION_KEY, JSON.stringify(inst));
+  } catch {
+    // Ignore storage quota or private-mode errors
+  }
+}
+
+function loadSavedLockedSlots(): TimetableSlot[] {
+  try {
+    const raw = window.localStorage.getItem(STORAGE_LOCKED_SLOTS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as TimetableSlot[];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveLockedSlotsToStorage(slots: TimetableSlot[]): void {
+  try {
+    window.localStorage.setItem(STORAGE_LOCKED_SLOTS_KEY, JSON.stringify(slots));
+  } catch {
+    // Ignore storage quota or private-mode errors
+  }
+}
+
+function clearSavedWorkspaceStorage(): void {
+  try {
+    window.localStorage.removeItem(STORAGE_INSTITUTION_KEY);
+    window.localStorage.removeItem(STORAGE_LOCKED_SLOTS_KEY);
+  } catch {
+    // Ignore storage errors
+  }
 }
 
 function getSlotDayAndPeriod(
@@ -782,8 +851,8 @@ function EmptyActionNotice({ message }: { message: string }): React.ReactElement
 }
 
 export default function App(): React.ReactElement {
-  const [institution, setInstitution] = useState<Institution>(() => createBlankInstitution());
-  const [lockedSlots, setLockedSlots] = useState<TimetableSlot[]>([]);
+  const [institution, setInstitution] = useState<Institution>(() => loadSavedInstitution());
+  const [lockedSlots, setLockedSlots] = useState<TimetableSlot[]>(() => loadSavedLockedSlots());
   const [statusMessage, setStatusMessage] = useState<string>('');
   const [validationError, setValidationError] = useState<string>('');
   const [shakeValidation, setShakeValidation] = useState<boolean>(false);
@@ -823,6 +892,14 @@ export default function App(): React.ReactElement {
 
   const solver = useTimetableSolver();
   const shakeTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    saveInstitutionToStorage(institution);
+  }, [institution]);
+
+  useEffect(() => {
+    saveLockedSlotsToStorage(lockedSlots);
+  }, [lockedSlots]);
 
   useEffect(() => {
     return () => {
@@ -999,6 +1076,7 @@ export default function App(): React.ReactElement {
     }
     const normalized = normalizeInstitution(draft);
     setInstitution(normalized);
+    saveInstitutionToStorage(normalized);
     setDraft(cloneInstitution(normalized));
     setHasDraftChanges(false);
     setValidationError('');
@@ -1006,6 +1084,7 @@ export default function App(): React.ReactElement {
   };
 
   const handleConfirmReset = (): void => {
+    clearSavedWorkspaceStorage();
     const fresh = createBlankInstitution();
     setInstitution(fresh);
     setLockedSlots([]);
