@@ -2,19 +2,17 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import * as XLSX from 'xlsx';
 import { DEFAULT_CONSTRAINTS } from './types/timetable';
 import type {
+  ClassGroup,
   ConstraintSettings,
   DayOfWeek,
   Institution,
   LessonAllocation,
   PeriodDefinition,
   PeriodKind,
-  Room,
   Subject,
   Teacher,
-  ClassGroup,
   TimetableSlot,
 } from './types/timetable';
-import { createDemoInstitution } from './data/demoInstitution';
 import { useTimetableSolver } from './hooks/useTimetableSolver';
 
 const ALL_DAYS: DayOfWeek[] = [
@@ -488,7 +486,7 @@ export default function App(): React.ReactElement {
   const handleGenerate = (): void => {
     setValidationError('');
     if (institution.config.periods.length === 0 || teachingPeriodsCount === 0) {
-      triggerShake('Add at least one teaching period in Actions → Periods and click Save before generating.');
+      triggerShake('Add at least one teaching period in Actions -> Periods and click Save before generating.');
       return;
     }
     if (institution.classes.length === 0) {
@@ -1104,7 +1102,7 @@ export default function App(): React.ReactElement {
           <div className="period-list">
             {institution.config.periods.length === 0 ? (
               <div style={{ fontSize: 13, color: '#64748b' }}>
-                No periods configured yet. Go to Actions → Periods to add periods or breaks.
+                No periods configured yet. Go to Actions -&gt; Periods to add periods or breaks.
               </div>
             ) : (
               institution.config.periods.map((p) => (
@@ -1121,7 +1119,7 @@ export default function App(): React.ReactElement {
                     </span>
                   </div>
                   <span style={{ fontSize: 13, color: '#334155' }}>
-                    {p.startTime} – {p.endTime}
+                    {p.startTime} - {p.endTime}
                   </span>
                 </div>
               ))
@@ -1730,7 +1728,7 @@ export default function App(): React.ReactElement {
                       <td>
                         <strong>{period.label}</strong>
                         <div style={{ fontSize: 11, color: '#64748b' }}>
-                          {period.startTime}–{period.endTime}
+                          {period.startTime}-{period.endTime}
                         </div>
                       </td>
                       {institution.config.workingDays.map((day, dIdx) => {
