@@ -973,16 +973,17 @@ export default function App(): React.ReactElement {
     }
   });
 
-  useEffect(() => {
+  const handleTeacherAssignmentsChange = useCallback((next: TeacherPeriodAssignment[]) => {
+    setTeacherPeriodAssignments(next);
     try {
       window.localStorage.setItem(
         'timetable_grid_teacher_assignments_v1',
-        JSON.stringify(teacherPeriodAssignments)
+        JSON.stringify(next)
       );
     } catch {
       // Ignore storage errors
     }
-  }, [teacherPeriodAssignments]);
+  }, []);
   const [institution, setInstitution] = useState<Institution>(() => loadSavedInstitution());
   const [lockedSlots, setLockedSlots] = useState<TimetableSlot[]>(() => loadSavedLockedSlots());
   const [statusMessage, setStatusMessage] = useState<string>('');
@@ -992,7 +993,8 @@ export default function App(): React.ReactElement {
 
   const [draft, setDraft] = useState<Institution>(() => cloneInstitution(institution));
   const [hasDraftChanges, setHasDraftChanges] = useState<boolean>(false);
-  const [listTab, setListTab] = useState<ListTab>('classes');
+  const [listTab, setListTab] = useState<'classes' | 'teachers' | 'subjects' | 'days' | 'periods' | 'assigned'>('classes');
+  const [listAssignedTeacherId, setListAssignedTeacherId] = useState<string>('');
   const [actionTab, setActionTab] = useState<ActionTab>('classes');
   const [actionMode, setActionMode] = useState<ActionMode>('add');
   const [advancedTab, setAdvancedTab] = useState<AdvancedTab>('concessions');
@@ -2143,36 +2145,297 @@ export default function App(): React.ReactElement {
             </div>
           )}
 
-          {listTab === 'periods' && (
-            <div className="period-list">
-              {visibleListPeriods.length === 0 ? (
-                <div style={{ fontSize: 13, color: '#64748b' }}>No periods added yet.</div>
-              ) : (
-                visibleListPeriods.map(({ period: p, idx }) => {
-                  const pKey = getPeriodKey(p, idx);
-                  const disabledDays = savedDisabledDaysByPeriod[pKey] ?? [];
+          {listTab === 'periods' && (() => {
+            const to12Hour = (timeStr?: string): string => {
+              if (!timeStr) return '';
+              const match = String(timeStr).trim().match(/^(\d{1,2}):(\d{2})/);
+              if (!match) return String(timeStr);
+              let hour = parseInt(match[1], 10);
+              const minute = match[2];
+              const suffix = hour >= 12 ? 'PM' : 'AM';
+              hour = hour % 12;
+              if (hour === 0) hour = 12;
+              return `${hour}:${minute} ${suffix}`;
+            };
+
+            const sortedPeriods = [...(visibleListPeriods || [])].sort((a, b) => {
+              const labelA = String(a.period?.label ?? `P${a.idx + 1}`).trim();
+              const labelB = String(b.period?.label ?? `P${b.idx + 1}`).trim();
+              const numA = parseInt(labelA.replace(/\D+/g, ''), 10);
+              const numB = parseInt(labelB.replace(/\D+/g, ''), 10);
+              if (!Number.isNaN(numA) && !Number.isNaN(numB) && numA !== numB) {
+                return numA - numB;
+              }
+              return a.idx - b.idx;
+            });
+
+            if (sortedPeriods.length === 0) {
+              return (
+                <div style={{ fontSize: 12, color: '#64748b', padding: '8px 0' }}>
+                  No periods added yet.
+                </div>
+              );
+            }
+
+            return (
+              <div
+                style={{
+                  border: '1px solid #e2e8f0',
+                  borderRadius: 8,
+                  overflow: 'hidden',
+                  backgroundColor: '#ffffff',
+                }}
+              >
+                {sortedPeriods.map(({ period: p, idx }, orderIdx) => {
+                  const pNum = orderIdx + 1;
+                  const rawLabel = String(p?.label ?? '').trim();
+                  const displayLabel = /^p\d+/i.test(rawLabel)
+                    ? rawLabel
+                    : rawLabel
+                    ? `P${pNum} · ${rawLabel}`
+                    : `P${pNum}`;
+
+                  const start12 = to12Hour(p?.startTime);
+                  const end12 = to12Hour(p?.endTime);
+                  const timeRange =
+                    start12 && end12 ? `${start12} - ${end12}` : start12 || end12 || '';
+
                   return (
-                    <div key={`${p.index}_${p.label}`} className="period-row">
-                      <div className="period-row-top">
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                          <strong>{p.label}</strong>
-                          <span className="badge-teaching">Teaching</span>
-                        </div>
-                        <span style={{ fontSize: 13, color: '#334155' }}>
-                          {p.startTime} - {p.endTime}
-                        </span>
+                    <div
+                      key={`${p?.index ?? orderIdx}_${p?.label ?? orderIdx}_${idx}`}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        padding: '6px 12px',
+                        borderBottom:
+                          orderIdx < sortedPeriods.length - 1
+                            ? '1px solid #f1f5f9'
+                            : 'none',
+                        backgroundColor: orderIdx % 2 === 0 ? '#ffffff' : '#f8fafc',
+                        fontSize: 12,
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                        <strong style={{ color: '#0f172a', minWidth: 34 }}>
+                          {displayLabel}
+                        </strong>
+                        <span className="badge-teaching">Teaching</span>
                       </div>
-                      {disabledDays.length > 0 && (
-                        <div style={{ fontSize: 11, color: '#b91c1c', fontWeight: 600 }}>
-                          Unselected / Off on: {disabledDays.join(', ')}
-                        </div>
-                      )}
+                      <span style={{ fontWeight: 600, color: '#334155', fontSize: 12 }}>
+                        {timeRange}
+                      </span>
                     </div>
                   );
-                })
-              )}
-            </div>
-          )}
+                })}
+              </div>
+            );
+          })()}
+
+          {listTab === 'assigned' && (() => {
+            const rows: Array<{
+              className: string;
+              subjectName: string;
+              periods: number;
+            }> = [];
+
+            if (listAssignedTeacherId) {
+              const matchingAssignments = teacherPeriodAssignments.filter(
+                (a) => String(a.teacherId) === String(listAssignedTeacherId)
+              );
+
+              for (const a of matchingAssignments) {
+                const scopeClass =
+                  a.scopeMode === 'classwise'
+                    ? draft.classes.find((c) => String(c.id) === String(a.classId))
+                    : undefined;
+
+                for (const [subId, sel] of Object.entries(a.subjects || {})) {
+                  if (!sel?.selected) continue;
+                  const subObj = draft.subjects.find(
+                    (s) => String(s.id ?? s.code ?? s.name) === String(subId)
+                  );
+                  const subName = subObj
+                    ? `${subObj.name}${subObj.code ? ` (${subObj.code})` : ''}`
+                    : String(subId);
+                  const className =
+                    scopeClass?.name ||
+                    (subObj as { className?: string } | undefined)?.className ||
+                    'All Classes';
+                  const periodsVal = parseInt(String(sel.periods || '0'), 10);
+                  rows.push({
+                    className,
+                    subjectName: subName,
+                    periods: Number.isNaN(periodsVal) ? 0 : periodsVal,
+                  });
+                }
+              }
+
+              rows.sort((r1, r2) => {
+                const cCmp = r1.className.localeCompare(r2.className);
+                return cCmp !== 0 ? cCmp : r1.subjectName.localeCompare(r2.subjectName);
+              });
+            }
+
+            const totalPeriods = rows.reduce((sum, r) => sum + r.periods, 0);
+
+            return (
+              <div>
+                <div
+                  style={{
+                    maxHeight: 150,
+                    overflowY: 'auto',
+                    border: '1px solid #cbd5e1',
+                    borderRadius: 8,
+                    marginBottom: 12,
+                    backgroundColor: '#f8fafc',
+                    padding: 6,
+                  }}
+                >
+                  {draft.teachers.map((t, idx) => {
+                    const tid = String(t.id ?? t.code ?? t.name ?? idx);
+                    const label = `${t.name}${t.code ? ` (${t.code})` : ''}`;
+                    const active = String(listAssignedTeacherId) === tid;
+                    return (
+                      <button
+                        key={tid}
+                        type="button"
+                        onClick={() => setListAssignedTeacherId(tid)}
+                        style={{
+                          display: 'block',
+                          width: '100%',
+                          textAlign: 'left',
+                          padding: '6px 10px',
+                          borderRadius: 6,
+                          border: 'none',
+                          backgroundColor: active ? '#1d4ed8' : 'transparent',
+                          color: active ? '#ffffff' : '#0f172a',
+                          fontSize: 12,
+                          fontWeight: active ? 600 : 500,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {!listAssignedTeacherId ? (
+                  <div style={{ fontSize: 12, color: '#64748b' }}>
+                    Select a teacher from the list above to view class-wise assigned periods.
+                  </div>
+                ) : rows.length === 0 ? (
+                  <div style={{ fontSize: 12, color: '#64748b' }}>
+                    No assigned subjects found for the selected teacher.
+                  </div>
+                ) : (
+                  <table
+                    style={{
+                      width: '100%',
+                      borderCollapse: 'collapse',
+                      fontSize: 12,
+                      border: '1px solid #cbd5e1',
+                    }}
+                  >
+                    <thead>
+                      <tr style={{ backgroundColor: '#f8fafc' }}>
+                        <th
+                          style={{
+                            textAlign: 'left',
+                            padding: '8px 12px',
+                            borderBottom: '1px solid #cbd5e1',
+                            borderRight: '1px solid #e2e8f0',
+                          }}
+                        >
+                          Class
+                        </th>
+                        <th
+                          style={{
+                            textAlign: 'left',
+                            padding: '8px 12px',
+                            borderBottom: '1px solid #cbd5e1',
+                            borderRight: '1px solid #e2e8f0',
+                          }}
+                        >
+                          Subject
+                        </th>
+                        <th
+                          style={{
+                            textAlign: 'center',
+                            padding: '8px 12px',
+                            borderBottom: '1px solid #cbd5e1',
+                            width: 130,
+                          }}
+                        >
+                          Assigned Periods
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {rows.map((r, i) => (
+                        <tr key={`${r.className}-${r.subjectName}-${i}`}>
+                          <td
+                            style={{
+                              padding: '7px 12px',
+                              borderBottom: '1px solid #e2e8f0',
+                              borderRight: '1px solid #e2e8f0',
+                              fontWeight: 600,
+                            }}
+                          >
+                            {r.className}
+                          </td>
+                          <td
+                            style={{
+                              padding: '7px 12px',
+                              borderBottom: '1px solid #e2e8f0',
+                              borderRight: '1px solid #e2e8f0',
+                            }}
+                          >
+                            {r.subjectName}
+                          </td>
+                          <td
+                            style={{
+                              padding: '7px 12px',
+                              borderBottom: '1px solid #e2e8f0',
+                              textAlign: 'center',
+                              fontWeight: 600,
+                            }}
+                          >
+                            {r.periods}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                    <tfoot>
+                      <tr style={{ backgroundColor: '#f1f5f9' }}>
+                        <td
+                          colSpan={2}
+                          style={{
+                            padding: '8px 12px',
+                            textAlign: 'right',
+                            fontWeight: 700,
+                            borderRight: '1px solid #e2e8f0',
+                          }}
+                        >
+                          Total Periods
+                        </td>
+                        <td
+                          style={{
+                            padding: '8px 12px',
+                            textAlign: 'center',
+                            fontWeight: 700,
+                          }}
+                        >
+                          {totalPeriods}
+                        </td>
+                      </tr>
+                    </tfoot>
+                  </table>
+                )}
+              </div>
+            );
+          })()}
           </section>
 
         <section className="generator-section">
@@ -2208,7 +2471,8 @@ export default function App(): React.ReactElement {
               getSubjectPeriodsPerWeek={(subId) => getSubjectPeriodsPerWeek(institution, subId)}
               getSubjectClassNames={(subId) => getSubjectClassNames(institution, subId)}
               assignments={teacherPeriodAssignments}
-              onChange={setTeacherPeriodAssignments}
+              onChange={handleTeacherAssignmentsChange}
+              onSave={handleTeacherAssignmentsChange}
             />
           )}
 
