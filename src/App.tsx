@@ -2158,20 +2158,82 @@ export default function App(): React.ReactElement {
               return `${hour}:${minute} ${suffix}`;
             };
 
-            const sortedPeriods = [...(visibleListPeriods || [])].sort((a, b) => {
-              const labelA = String(a.period?.label ?? `P${a.idx + 1}`).trim();
-              const labelB = String(b.period?.label ?? `P${b.idx + 1}`).trim();
-              const numA = parseInt(labelA.replace(/\D+/g, ''), 10);
-              const numB = parseInt(labelB.replace(/\D+/g, ''), 10);
-              if (!Number.isNaN(numA) && !Number.isNaN(numB) && numA !== numB) {
-                return numA - numB;
-              }
-              return a.idx - b.idx;
+            const timeToMinutes = (timeStr?: string): number => {
+              if (!timeStr) return 99999;
+              const match = String(timeStr).trim().match(/^(\d{1,2}):(\d{2})/);
+              if (!match) return 99999;
+              return parseInt(match[1], 10) * 60 + parseInt(match[2], 10);
+            };
+
+            const rawItems = (visibleListPeriods || []).map(({ period: p, idx }) => {
+              const labelText = String(p?.label ?? '').trim();
+              const isBreak =
+                (p as { kind?: string } | undefined)?.kind === 'break' ||
+                /\bbreak\b/i.test(labelText);
+              const startMins = timeToMinutes(p?.startTime);
+              const start12 = to12Hour(p?.startTime);
+              const end12 = to12Hour(p?.endTime);
+              const timeRange =
+                start12 && end12 ? `${start12} – ${end12}` : start12 || end12 || '—';
+
+              return {
+                key: `${p?.index ?? idx}_${labelText || idx}_${idx}`,
+                isBreak,
+                startMins,
+                timeRange,
+                rawLabel: labelText,
+              };
             });
 
-            if (sortedPeriods.length === 0) {
+            const uniqueItems: typeof rawItems = [];
+            const seenKeys = new Set<string>();
+            for (const item of rawItems) {
+              const dedupKey = `${item.isBreak ? 'BREAK' : item.rawLabel}__${item.timeRange}`;
+              if (!seenKeys.has(dedupKey)) {
+                seenKeys.add(dedupKey);
+                uniqueItems.push(item);
+              }
+            }
+
+            uniqueItems.sort((a, b) => a.startMins - b.startMins);
+
+            const minStartMins =
+              uniqueItems.length > 0
+                ? Math.min(...uniqueItems.map((i) => i.startMins))
+                : 99999;
+
+            let teachingCounter = 1;
+            const rows = uniqueItems.map((item) => {
+              if (item.isBreak) {
+                return {
+                  key: item.key,
+                  periodTitle: 'Break',
+                  badgeText: 'Break',
+                  isBreak: true,
+                  timeRange: item.timeRange,
+                };
+              }
+
+              const isFirstTime = item.startMins === minStartMins;
+              const periodTitle = isFirstTime ? 'P1' : `P${teachingCounter}`;
+              if (!isFirstTime) {
+                teachingCounter += 1;
+              } else {
+                teachingCounter = 2;
+              }
+
+              return {
+                key: item.key,
+                periodTitle,
+                badgeText: 'Teaching',
+                isBreak: false,
+                timeRange: item.timeRange,
+              };
+            });
+
+            if (rows.length === 0) {
               return (
-                <div style={{ fontSize: 12, color: '#64748b', padding: '8px 0' }}>
+                <div style={{ fontSize: 13, color: '#64748b', padding: '12px 0' }}>
                   No periods added yet.
                 </div>
               );
@@ -2180,54 +2242,61 @@ export default function App(): React.ReactElement {
             return (
               <div
                 style={{
-                  border: '1px solid #e2e8f0',
-                  borderRadius: 8,
-                  overflow: 'hidden',
-                  backgroundColor: '#ffffff',
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))',
+                  gap: 10,
                 }}
               >
-                {sortedPeriods.map(({ period: p, idx }, orderIdx) => {
-                  const pNum = orderIdx + 1;
-                  const rawLabel = String(p?.label ?? '').trim();
-                  const displayLabel = /^p\d+/i.test(rawLabel)
-                    ? rawLabel
-                    : rawLabel
-                    ? `P${pNum} · ${rawLabel}`
-                    : `P${pNum}`;
-
-                  const start12 = to12Hour(p?.startTime);
-                  const end12 = to12Hour(p?.endTime);
-                  const timeRange =
-                    start12 && end12 ? `${start12} - ${end12}` : start12 || end12 || '';
-
-                  return (
-                    <div
-                      key={`${p?.index ?? orderIdx}_${p?.label ?? orderIdx}_${idx}`}
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        padding: '6px 12px',
-                        borderBottom:
-                          orderIdx < sortedPeriods.length - 1
-                            ? '1px solid #f1f5f9'
-                            : 'none',
-                        backgroundColor: orderIdx % 2 === 0 ? '#ffffff' : '#f8fafc',
-                        fontSize: 12,
-                      }}
-                    >
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                        <strong style={{ color: '#0f172a', minWidth: 34 }}>
-                          {displayLabel}
-                        </strong>
-                        <span className="badge-teaching">Teaching</span>
-                      </div>
-                      <span style={{ fontWeight: 600, color: '#334155', fontSize: 12 }}>
-                        {timeRange}
+                {rows.map((row) => (
+                  <div
+                    key={row.key}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      padding: '10px 14px',
+                      borderRadius: 8,
+                      border: row.isBreak ? '1px solid #fed7aa' : '1px solid #e2e8f0',
+                      backgroundColor: row.isBreak ? '#fff7ed' : '#ffffff',
+                      boxShadow: '0 1px 2px rgba(15, 23, 42, 0.04)',
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <span
+                        style={{
+                          fontSize: 14,
+                          fontWeight: 700,
+                          color: row.isBreak ? '#c2410c' : '#0f172a',
+                        }}
+                      >
+                        {row.periodTitle}
+                      </span>
+                      <span
+                        style={{
+                          padding: '2px 8px',
+                          borderRadius: 999,
+                          fontSize: 11,
+                          fontWeight: 600,
+                          backgroundColor: row.isBreak ? '#ffedd5' : '#eff6ff',
+                          color: row.isBreak ? '#9a3412' : '#1d4ed8',
+                        }}
+                      >
+                        {row.badgeText}
                       </span>
                     </div>
-                  );
-                })}
+
+                    <div
+                      style={{
+                        fontSize: 12,
+                        fontWeight: 600,
+                        color: '#334155',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {row.timeRange}
+                    </div>
+                  </div>
+                ))}
               </div>
             );
           })()}
