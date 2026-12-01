@@ -960,7 +960,29 @@ function EmptyActionNotice({ message }: { message: string }): React.ReactElement
 }
 
 export default function App(): React.ReactElement {
-const [teacherPeriodAssignments, setTeacherPeriodAssignments] = useState<TeacherPeriodAssignment[]>([]);
+  const [teacherPeriodAssignments, setTeacherPeriodAssignments] = useState<
+    TeacherPeriodAssignment[]
+  >(() => {
+    try {
+      const raw = window.localStorage.getItem('timetable_grid_teacher_assignments_v1');
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  });
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        'timetable_grid_teacher_assignments_v1',
+        JSON.stringify(teacherPeriodAssignments)
+      );
+    } catch {
+      // Ignore storage errors
+    }
+  }, [teacherPeriodAssignments]);
   const [institution, setInstitution] = useState<Institution>(() => loadSavedInstitution());
   const [lockedSlots, setLockedSlots] = useState<TimetableSlot[]>(() => loadSavedLockedSlots());
   const [statusMessage, setStatusMessage] = useState<string>('');
@@ -970,7 +992,6 @@ const [teacherPeriodAssignments, setTeacherPeriodAssignments] = useState<Teacher
 
   const [draft, setDraft] = useState<Institution>(() => cloneInstitution(institution));
   const [hasDraftChanges, setHasDraftChanges] = useState<boolean>(false);
-
   const [listTab, setListTab] = useState<ListTab>('classes');
   const [actionTab, setActionTab] = useState<ActionTab>('classes');
   const [actionMode, setActionMode] = useState<ActionMode>('add');
