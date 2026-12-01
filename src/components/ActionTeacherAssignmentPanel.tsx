@@ -50,6 +50,7 @@ interface Props {
   getSubjectClassNames?: (subjectId: string) => string | string[] | undefined;
   assignments: TeacherPeriodAssignment[];
   onChange: (next: TeacherPeriodAssignment[]) => void;
+  onSave?: (next: TeacherPeriodAssignment[]) => void;
 }
 
 interface NormalizedClass {
@@ -185,6 +186,7 @@ export const ActionTeacherAssignmentPanel: React.FC<Props> = ({
   getSubjectClassNames,
   assignments,
   onChange,
+  onSave,
 }) => {
   const teacherList = useMemo(
     () => (teachers || []).map((t, i) => ({ id: getId(t, i), label: getLabel(t, i) })),
@@ -217,6 +219,10 @@ export const ActionTeacherAssignmentPanel: React.FC<Props> = ({
   );
   const [classFilterInAllMode, setClassFilterInAllMode] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState<string>('');
+
+  // Staging area: checkboxes checked before clicking "Assign"
+  const [stagedSelection, setStagedSelection] = useState<Record<string, boolean>>({});
+  const [statusMessage, setStatusMessage] = useState<string>('');
 
   const activeTeacherId = selectedTeacherId || teacherList[0]?.id || '';
   const activeClassId = selectedClassId || normalizedClasses[0]?.id || '';
@@ -261,7 +267,7 @@ export const ActionTeacherAssignmentPanel: React.FC<Props> = ({
           ? String(helperPeriods).replace(/\D/g, '')
           : '';
 
-      const defaultPeriods = extractedFromHelper || extractSubjectPeriods(s);
+      const actualPeriods = extractedFromHelper || extractSubjectPeriods(s);
 
       const helperClassRaw = getSubjectClassNames
         ? getSubjectClassNames(rawId) ?? getSubjectClassNames(id)
@@ -291,7 +297,7 @@ export const ActionTeacherAssignmentPanel: React.FC<Props> = ({
       return {
         id,
         label: getLabel(s, i),
-        defaultPeriods,
+        actualPeriods,
         classBadge,
         helperClassTokens,
         rawSubject: s,
@@ -346,140 +352,108 @@ export const ActionTeacherAssignmentPanel: React.FC<Props> = ({
     );
   }, [scopedSubjects, searchQuery]);
 
-  const getEffectivePeriodsValue = (sub: {
-    id: string;
-    defaultPeriods: string;
-  }): string => {
-    const saved = currentAssignment?.subjects?.[sub.id];
-    if (saved && saved.periods !== undefined && saved.periods !== '') {
-      return saved.periods;
-    }
-    return sub.defaultPeriods;
+  const toggleStagedSubject = (subId: string) => {
+    setStatusMessage('');
+    setStagedSelection((prev) => ({
+      ...prev,
+      [subId]: !Boolean(prev[subId]),
+    }));
   };
 
-  const upsertSubjects = (
-    updater: (
-      prev: Record<string, SubjectPeriodSelection>
-    ) => Record<string, SubjectPeriodSelection>
-  ) => {
-    if (!activeTeacherId) return;
-    const baseSubjects = currentAssignment?.subjects ?? {};
-    const nextSubjects = updater(baseSubjects);
+  const allVisibleStaged = useMemo(
+    () =>
+      filteredSubjects.length > 0 &&
+      filteredSubjects.every((s) => Boolean(stagedSelection[s.id])),
+    [filteredSubjects, stagedSelection]
+  );
 
-    const filtered = assignments.filter(
+  const handleToggleSelectAllVisible = () => {
+    if (filteredSubjects.length === 0) return;
+    const shouldSelect = !allVisibleStaged;
+    setStatusMessage('');
+    setStagedSelection((prev) => {
+      const next = { ...prev };
+      for (const sub of filteredSubjects) {
+        next[sub.id] = shouldSelect;
+      }
+      return next;
+    });
+  };
+
+  const stagedSubjectsList = useMemo(
+    () => scopedSubjects.filter((s) => Boolean(stagedSelection[s.id])),
+    [scopedSubjects, stagedSelection]
+  );
+
+  const stagedPeriodsSum = useMemo(
+    () =>
+      stagedSubjectsList.reduce((sum, s) => {
+        const n = parseInt(s.actualPeriods || '0', 10);
+        return sum + (Number.isNaN(n) ? 0 : n);
+      }, 0),
+    [stagedSubjectsList]
+  );
+
+  const handleClearArea = () => {
+    setStagedSelection({});
+    setSearchQuery('');
+    setStatusMessage('');
+  };
+
+  const handleAssign = () => {
+    if (!activeTeacherId) return;
+
+    const chosen = allMappedSubjects.filter((s) => Boolean(stagedSelection[s.id]));
+    if (chosen.length === 0) {
+      setStatusMessage('Please select at least one subject to assign.');
+      return;
+    }
+
+    const prevSubjectsMap = currentAssignment?.subjects ?? {};
+    const nextSubjectsMap: Record<string, SubjectPeriodSelection> = {
+      ...prevSubjectsMap,
+    };
+
+    for (const sub of chosen) {
+      nextSubjectsMap[sub.id] = {
+        selected: true,
+        periods: sub.actualPeriods || '0',
+      };
+    }
+
+    const otherAssignments = assignments.filter(
       (a) =>
         `${a.teacherId}::${a.scopeMode}::${
           a.scopeMode === 'classwise' ? a.classId || '' : 'ALL'
         }` !== assignmentKey
     );
 
-    onChange([
-      ...filtered,
-      {
-        id: assignmentKey,
-        teacherId: activeTeacherId,
-        scopeMode,
-        classId: scopeMode === 'classwise' ? activeClassId : undefined,
-        subjects: nextSubjects,
-      },
-    ]);
+    const updatedAssignment: TeacherPeriodAssignment = {
+      id: assignmentKey,
+      teacherId: activeTeacherId,
+      scopeMode,
+      classId: scopeMode === 'classwise' ? activeClassId : undefined,
+      subjects: nextSubjectsMap,
+    };
+
+    const nextAllAssignments = [...otherAssignments, updatedAssignment];
+    onChange(nextAllAssignments);
+    if (onSave) {
+      onSave(nextAllAssignments);
+    }
+
+    // Clear selection & search area after assigning
+    setStagedSelection({});
+    setSearchQuery('');
+    setStatusMessage(`Assigned ${chosen.length} subject(s) and saved.`);
   };
 
-  const toggleSubject = (sub: { id: string; defaultPeriods: string }) => {
-    upsertSubjects((prev) => {
-      const cur = prev[sub.id];
-      const nextSelected = !Boolean(cur?.selected);
-      const periodsToUse =
-        cur?.periods !== undefined && cur.periods !== ''
-          ? cur.periods
-          : sub.defaultPeriods;
-
-      return {
-        ...prev,
-        [sub.id]: {
-          selected: nextSelected,
-          periods: periodsToUse,
-        },
-      };
-    });
-  };
-
-  const changePeriods = (
-    sub: { id: string; defaultPeriods: string },
-    rawValue: string
-  ) => {
-    const digitsOnly = rawValue.replace(/\D/g, '');
-    upsertSubjects((prev) => {
-      const cur = prev[sub.id];
-      return {
-        ...prev,
-        [sub.id]: {
-          selected: digitsOnly !== '' ? true : Boolean(cur?.selected),
-          periods: digitsOnly,
-        },
-      };
-    });
-  };
-
-  const allVisibleSelected = useMemo(
-    () =>
-      filteredSubjects.length > 0 &&
-      filteredSubjects.every((s) => Boolean(currentAssignment?.subjects?.[s.id]?.selected)),
-    [filteredSubjects, currentAssignment]
-  );
-
-  const handleToggleSelectAllVisible = () => {
-    if (filteredSubjects.length === 0) return;
-    const shouldSelect = !allVisibleSelected;
-
-    upsertSubjects((prev) => {
-      const next = { ...prev };
-      for (const sub of filteredSubjects) {
-        const existing = next[sub.id];
-        const periodsToUse =
-          existing?.periods !== undefined && existing.periods !== ''
-            ? existing.periods
-            : sub.defaultPeriods;
-        next[sub.id] = {
-          selected: shouldSelect,
-          periods: periodsToUse,
-        };
-      }
-      return next;
-    });
-  };
-
-  const selectedCount = useMemo(
+  const savedSelectedCount = useMemo(
     () =>
       scopedSubjects.filter((s) => Boolean(currentAssignment?.subjects?.[s.id]?.selected))
         .length,
     [scopedSubjects, currentAssignment]
   );
-
-  const totalAssignedPeriods = useMemo(
-    () =>
-      scopedSubjects.reduce((sum, s) => {
-        const entry = currentAssignment?.subjects?.[s.id];
-        if (!entry?.selected) return sum;
-        const effectiveStr =
-          entry.periods !== undefined && entry.periods !== ''
-            ? entry.periods
-            : s.defaultPeriods;
-        const n = parseInt(effectiveStr, 10);
-        return sum + (Number.isNaN(n) ? 0 : n);
-      }, 0),
-    [scopedSubjects, currentAssignment]
-  );
-
-  const handleClearSelections = () => {
-    upsertSubjects((prev) => {
-      const next: Record<string, SubjectPeriodSelection> = {};
-      for (const [k, v] of Object.entries(prev)) {
-        next[k] = { ...v, selected: false };
-      }
-      return next;
-    });
-  };
 
   return (
     <div
@@ -510,8 +484,10 @@ export const ActionTeacherAssignmentPanel: React.FC<Props> = ({
             Assign Periods
           </div>
           <div style={{ fontSize: 12, color: '#64748b', marginTop: 2 }}>
-            {selectedCount} subject{selectedCount === 1 ? '' : 's'} selected ·{' '}
-            {totalAssignedPeriods} period{totalAssignedPeriods === 1 ? '' : 's'}
+            Ready to assign: {stagedSubjectsList.length} subject
+            {stagedSubjectsList.length === 1 ? '' : 's'} · {stagedPeriodsSum} period
+            {stagedPeriodsSum === 1 ? '' : 's'}
+            {savedSelectedCount > 0 ? ` · Assigned: ${savedSelectedCount}` : ''}
           </div>
         </div>
 
@@ -526,7 +502,10 @@ export const ActionTeacherAssignmentPanel: React.FC<Props> = ({
           <select
             aria-label="Select Teacher"
             value={activeTeacherId}
-            onChange={(e) => setSelectedTeacherId(e.target.value)}
+            onChange={(e) => {
+              setSelectedTeacherId(e.target.value);
+              setStatusMessage('');
+            }}
             style={{
               height: 36,
               minWidth: 180,
@@ -554,7 +533,11 @@ export const ActionTeacherAssignmentPanel: React.FC<Props> = ({
           <select
             aria-label="Subject Scope Mode"
             value={scopeMode}
-            onChange={(e) => setScopeMode(e.target.value as SubjectScopeMode)}
+            onChange={(e) => {
+              setScopeMode(e.target.value as SubjectScopeMode);
+              setStagedSelection({});
+              setStatusMessage('');
+            }}
             style={{
               height: 36,
               padding: '0 10px',
@@ -575,7 +558,10 @@ export const ActionTeacherAssignmentPanel: React.FC<Props> = ({
             <select
               aria-label="Filter by Class"
               value={classFilterInAllMode}
-              onChange={(e) => setClassFilterInAllMode(e.target.value)}
+              onChange={(e) => {
+                setClassFilterInAllMode(e.target.value);
+                setStatusMessage('');
+              }}
               style={{
                 height: 36,
                 minWidth: 150,
@@ -602,7 +588,11 @@ export const ActionTeacherAssignmentPanel: React.FC<Props> = ({
             <select
               aria-label="Select Class"
               value={activeClassId}
-              onChange={(e) => setSelectedClassId(e.target.value)}
+              onChange={(e) => {
+                setSelectedClassId(e.target.value);
+                setStagedSelection({});
+                setStatusMessage('');
+              }}
               style={{
                 height: 36,
                 minWidth: 140,
@@ -627,10 +617,28 @@ export const ActionTeacherAssignmentPanel: React.FC<Props> = ({
               )}
             </select>
           )}
+
+          <button
+            type="button"
+            onClick={handleAssign}
+            style={{
+              height: 36,
+              padding: '0 16px',
+              borderRadius: 8,
+              border: 'none',
+              backgroundColor: '#0f172a',
+              color: '#ffffff',
+              fontSize: 13,
+              fontWeight: 600,
+              cursor: 'pointer',
+            }}
+          >
+            Assign
+          </button>
         </div>
       </div>
 
-      {/* Search & Bulk Selection Bar */}
+      {/* Search & Selection Bar */}
       <div
         style={{
           display: 'flex',
@@ -672,23 +680,23 @@ export const ActionTeacherAssignmentPanel: React.FC<Props> = ({
                 padding: '0 12px',
                 borderRadius: 7,
                 border: '1px solid #cbd5e1',
-                backgroundColor: allVisibleSelected ? '#0f172a' : '#f8fafc',
-                color: allVisibleSelected ? '#ffffff' : '#0f172a',
+                backgroundColor: allVisibleStaged ? '#0f172a' : '#f8fafc',
+                color: allVisibleStaged ? '#ffffff' : '#0f172a',
                 fontSize: 12,
                 fontWeight: 500,
                 cursor: 'pointer',
               }}
             >
-              {allVisibleSelected
+              {allVisibleStaged
                 ? `Deselect All (${filteredSubjects.length})`
                 : `Select All (${filteredSubjects.length})`}
             </button>
           )}
 
-          {selectedCount > 0 && (
+          {(stagedSubjectsList.length > 0 || searchQuery.trim() !== '') && (
             <button
               type="button"
-              onClick={handleClearSelections}
+              onClick={handleClearArea}
               style={{
                 height: 32,
                 padding: '0 12px',
@@ -701,11 +709,26 @@ export const ActionTeacherAssignmentPanel: React.FC<Props> = ({
                 cursor: 'pointer',
               }}
             >
-              Clear selection ({selectedCount})
+              Clear
             </button>
           )}
         </div>
       </div>
+
+      {statusMessage && (
+        <div
+          style={{
+            padding: '8px 18px',
+            fontSize: 12,
+            fontWeight: 500,
+            color: '#0f172a',
+            backgroundColor: '#f1f5f9',
+            borderBottom: '1px solid #e2e8f0',
+          }}
+        >
+          {statusMessage}
+        </div>
+      )}
 
       {/* Subjects List Grid */}
       <div
@@ -734,9 +757,11 @@ export const ActionTeacherAssignmentPanel: React.FC<Props> = ({
           </div>
         ) : (
           filteredSubjects.map((sub) => {
-            const entry = currentAssignment?.subjects?.[sub.id];
-            const isChecked = Boolean(entry?.selected);
-            const displayedPeriods = getEffectivePeriodsValue(sub);
+            const isChecked = Boolean(stagedSelection[sub.id]);
+            const isAlreadyAssigned = Boolean(
+              currentAssignment?.subjects?.[sub.id]?.selected
+            );
+            const periodsText = sub.actualPeriods || '0';
 
             return (
               <div
@@ -769,7 +794,7 @@ export const ActionTeacherAssignmentPanel: React.FC<Props> = ({
                   <input
                     type="checkbox"
                     checked={isChecked}
-                    onChange={() => toggleSubject(sub)}
+                    onChange={() => toggleStagedSubject(sub.id)}
                     style={{
                       width: 15,
                       height: 15,
@@ -797,38 +822,42 @@ export const ActionTeacherAssignmentPanel: React.FC<Props> = ({
                         · {sub.classBadge}
                       </span>
                     )}
+                    {isAlreadyAssigned && (
+                      <span
+                        style={{
+                          marginLeft: 6,
+                          fontSize: 11,
+                          color: '#15803d',
+                          fontWeight: 600,
+                        }}
+                      >
+                        (Assigned)
+                      </span>
+                    )}
                   </span>
                 </label>
 
+                {/* Read-only / non-editable periods/wk */}
                 <div
+                  aria-label={`${sub.label} periods per week`}
                   style={{
-                    display: 'flex',
+                    display: 'inline-flex',
                     alignItems: 'center',
-                    gap: 6,
+                    justifyContent: 'center',
+                    minWidth: 68,
+                    height: 30,
+                    padding: '0 8px',
+                    borderRadius: 6,
+                    border: '1px solid #e2e8f0',
+                    backgroundColor: '#f8fafc',
+                    color: '#334155',
+                    fontSize: 12,
+                    fontWeight: 600,
+                    userSelect: 'none',
                     flexShrink: 0,
                   }}
                 >
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    aria-label={`${sub.label} periods`}
-                    placeholder="0"
-                    value={displayedPeriods}
-                    onChange={(e) => changePeriods(sub, e.target.value)}
-                    style={{
-                      width: 54,
-                      height: 30,
-                      padding: '0 6px',
-                      borderRadius: 6,
-                      border: '1px solid #cbd5e1',
-                      backgroundColor: '#ffffff',
-                      color: '#0f172a',
-                      fontSize: 13,
-                      fontWeight: 500,
-                      textAlign: 'center',
-                    }}
-                  />
-                  <span style={{ fontSize: 12, color: '#64748b' }}>periods</span>
+                  {periodsText} periods
                 </div>
               </div>
             );
