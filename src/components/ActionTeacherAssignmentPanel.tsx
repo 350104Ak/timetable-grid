@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 
 export type SubjectScopeMode = 'all' | 'classwise';
 
@@ -60,6 +60,14 @@ interface NormalizedClass {
   label: string;
   aliases: Set<string>;
 }
+
+interface TeacherTableRow {
+  className: string;
+  subjectName: string;
+  periods: number;
+}
+
+const STORAGE_KEY = 'timetable_grid_teacher_assignments_v1';
 
 const normalizeText = (val: unknown): string =>
   String(val ?? '')
@@ -188,6 +196,32 @@ export const ActionTeacherAssignmentPanel: React.FC<Props> = ({
   onChange,
   onSave,
 }) => {
+  useEffect(() => {
+    if (assignments && assignments.length > 0) return;
+    try {
+      const raw = window.localStorage.getItem(STORAGE_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        onChange(parsed);
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  }, [assignments, onChange]);
+
+  const persistAssignments = (next: TeacherPeriodAssignment[]) => {
+    try {
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // Ignore storage errors
+    }
+    onChange(next);
+    if (onSave) {
+      onSave(next);
+    }
+  };
+
   const teacherList = useMemo(
     () => (teachers || []).map((t, i) => ({ id: getId(t, i), label: getLabel(t, i) })),
     [teachers]
@@ -210,6 +244,10 @@ export const ActionTeacherAssignmentPanel: React.FC<Props> = ({
     [classes]
   );
 
+  const [panelSection, setPanelSection] = useState<'assign' | 'list'>('assign');
+  const [listSelectorOpen, setListSelectorOpen] = useState<boolean>(false);
+  const [listSelectedTeacherId, setListSelectedTeacherId] = useState<string>('');
+
   const [selectedTeacherId, setSelectedTeacherId] = useState<string>(
     () => teacherList[0]?.id ?? ''
   );
@@ -220,7 +258,6 @@ export const ActionTeacherAssignmentPanel: React.FC<Props> = ({
   const [classFilterInAllMode, setClassFilterInAllMode] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState<string>('');
 
-  // Subjects staged to be added when clicking "Assign"
   const [stagedToAdd, setStagedToAdd] = useState<Record<string, boolean>>({});
   const [statusMessage, setStatusMessage] = useState<string>('');
 
@@ -352,40 +389,39 @@ export const ActionTeacherAssignmentPanel: React.FC<Props> = ({
     );
   }, [scopedSubjects, searchQuery]);
 
-  const isSubjectAssigned = (subId: string): boolean =>
-    Boolean(currentAssignment?.subjects?.[subId]?.selected);
+  const isSubjectAssigned = (subId: string): boolean => {
+    if (currentAssignment?.subjects?.[subId]?.selected) {
+      return true;
+    }
+    return assignments.some(
+      (a) => a.teacherId === activeTeacherId && Boolean(a.subjects?.[subId]?.selected)
+    );
+  };
 
   const handleRemoveAssignedSubject = (subId: string) => {
-    if (!activeTeacherId || !currentAssignment) return;
+    if (!activeTeacherId) return;
 
-    const nextSubjectsMap: Record<string, SubjectPeriodSelection> = {
-      ...(currentAssignment.subjects ?? {}),
-    };
-    delete nextSubjectsMap[subId];
+    const nextAllAssignments = assignments
+      .map((a) => {
+        if (a.teacherId !== activeTeacherId) return a;
+        if (!a.subjects?.[subId]?.selected) return a;
 
-    const otherAssignments = assignments.filter(
-      (a) =>
-        `${a.teacherId}::${a.scopeMode}::${
-          a.scopeMode === 'classwise' ? a.classId || '' : 'ALL'
-        }` !== assignmentKey
-    );
+        const nextSubjectsMap: Record<string, SubjectPeriodSelection> = {
+          ...(a.subjects ?? {}),
+        };
+        delete nextSubjectsMap[subId];
 
-    const hasAnyAssignedLeft = Object.values(nextSubjectsMap).some((v) => v?.selected);
+        const hasAnyLeft = Object.values(nextSubjectsMap).some((v) => v?.selected);
+        if (!hasAnyLeft) return null;
 
-    const nextAllAssignments = hasAnyAssignedLeft
-      ? [
-          ...otherAssignments,
-          {
-            ...currentAssignment,
-            subjects: nextSubjectsMap,
-          },
-        ]
-      : otherAssignments;
+        return {
+          ...a,
+          subjects: nextSubjectsMap,
+        };
+      })
+      .filter((item): item is TeacherPeriodAssignment => item !== null);
 
-    onChange(nextAllAssignments);
-    if (onSave) {
-      onSave(nextAllAssignments);
-    }
+    persistAssignments(nextAllAssignments);
 
     setStagedToAdd((prev) => {
       const copy = { ...prev };
@@ -409,7 +445,7 @@ export const ActionTeacherAssignmentPanel: React.FC<Props> = ({
 
   const unassignedVisibleSubjects = useMemo(
     () => filteredSubjects.filter((s) => !isSubjectAssigned(s.id)),
-    [filteredSubjects, currentAssignment]
+    [filteredSubjects, assignments, activeTeacherId, currentAssignment]
   );
 
   const allUnassignedVisibleStaged = useMemo(
@@ -437,7 +473,7 @@ export const ActionTeacherAssignmentPanel: React.FC<Props> = ({
       scopedSubjects.filter(
         (s) => !isSubjectAssigned(s.id) && Boolean(stagedToAdd[s.id])
       ),
-    [scopedSubjects, stagedToAdd, currentAssignment]
+    [scopedSubjects, stagedToAdd, assignments, activeTeacherId, currentAssignment]
   );
 
   const stagedPeriodsSum = useMemo(
@@ -495,12 +531,8 @@ export const ActionTeacherAssignmentPanel: React.FC<Props> = ({
     };
 
     const nextAllAssignments = [...otherAssignments, updatedAssignment];
-    onChange(nextAllAssignments);
-    if (onSave) {
-      onSave(nextAllAssignments);
-    }
+    persistAssignments(nextAllAssignments);
 
-    // Clear area after assigning
     setStagedToAdd({});
     setSearchQuery('');
     setStatusMessage(`Assigned ${chosen.length} subject(s).`);
@@ -508,7 +540,64 @@ export const ActionTeacherAssignmentPanel: React.FC<Props> = ({
 
   const assignedCountInScope = useMemo(
     () => scopedSubjects.filter((s) => isSubjectAssigned(s.id)).length,
-    [scopedSubjects, currentAssignment]
+    [scopedSubjects, assignments, activeTeacherId, currentAssignment]
+  );
+
+  const teacherClasswiseRows: TeacherTableRow[] = useMemo(() => {
+    if (!listSelectedTeacherId) return [];
+
+    const teacherAssignments = assignments.filter(
+      (a) => a.teacherId === listSelectedTeacherId
+    );
+    const rows: TeacherTableRow[] = [];
+
+    for (const a of teacherAssignments) {
+      const scopeClassObj =
+        a.scopeMode === 'classwise'
+          ? normalizedClasses.find((c) => c.id === a.classId)
+          : undefined;
+
+      for (const [subId, entry] of Object.entries(a.subjects || {})) {
+        if (!entry?.selected) continue;
+        const subMeta = allMappedSubjects.find((s) => s.id === subId);
+        const subLabel = subMeta?.label ?? subId;
+        const periodsNum = parseInt(
+          entry.periods || subMeta?.actualPeriods || '0',
+          10
+        );
+        const safePeriods = Number.isNaN(periodsNum) ? 0 : periodsNum;
+
+        const classLabel =
+          scopeClassObj?.name ||
+          scopeClassObj?.label ||
+          subMeta?.classBadge ||
+          'All Classes';
+
+        rows.push({
+          className: classLabel,
+          subjectName: subLabel,
+          periods: safePeriods,
+        });
+      }
+    }
+
+    rows.sort((r1, r2) => {
+      const cCmp = r1.className.localeCompare(r2.className);
+      if (cCmp !== 0) return cCmp;
+      return r1.subjectName.localeCompare(r2.subjectName);
+    });
+
+    return rows;
+  }, [listSelectedTeacherId, assignments, normalizedClasses, allMappedSubjects]);
+
+  const listTotalPeriods = useMemo(
+    () => teacherClasswiseRows.reduce((sum, r) => sum + r.periods, 0),
+    [teacherClasswiseRows]
+  );
+
+  const selectedListTeacherLabel = useMemo(
+    () => teacherList.find((t) => t.id === listSelectedTeacherId)?.label ?? '',
+    [teacherList, listSelectedTeacherId]
   );
 
   return (
@@ -522,439 +611,791 @@ export const ActionTeacherAssignmentPanel: React.FC<Props> = ({
         overflow: 'hidden',
       }}
     >
-      {/* Header Toolbar */}
       <div
         style={{
           display: 'flex',
-          flexWrap: 'wrap',
           alignItems: 'center',
           justifyContent: 'space-between',
-          gap: 12,
-          padding: '14px 18px',
+          flexWrap: 'wrap',
+          gap: 10,
+          padding: '10px 18px',
           borderBottom: '1px solid #e2e8f0',
-          backgroundColor: '#f8fafc',
+          backgroundColor: '#f1f5f9',
         }}
       >
-        <div>
-          <div style={{ fontSize: 15, fontWeight: 600, color: '#0f172a' }}>
-            Assign Periods
-          </div>
-          <div style={{ fontSize: 12, color: '#64748b', marginTop: 2 }}>
-            To add: {stagedSubjectsList.length} subject
-            {stagedSubjectsList.length === 1 ? '' : 's'} · {stagedPeriodsSum} period
-            {stagedPeriodsSum === 1 ? '' : 's'}
-            {assignedCountInScope > 0 ? ` · Assigned: ${assignedCountInScope}` : ''}
-          </div>
-        </div>
-
-        <div
-          style={{
-            display: 'flex',
-            flexWrap: 'wrap',
-            alignItems: 'center',
-            gap: 10,
-          }}
-        >
-          <select
-            aria-label="Select Teacher"
-            value={activeTeacherId}
-            onChange={(e) => {
-              setSelectedTeacherId(e.target.value);
-              setStagedToAdd({});
-              setStatusMessage('');
-            }}
-            style={{
-              height: 36,
-              minWidth: 180,
-              padding: '0 10px',
-              borderRadius: 8,
-              border: '1px solid #cbd5e1',
-              backgroundColor: '#ffffff',
-              color: '#0f172a',
-              fontSize: 13,
-              fontWeight: 500,
-              cursor: 'pointer',
-            }}
-          >
-            {teacherList.length === 0 ? (
-              <option value="">No teachers available</option>
-            ) : (
-              teacherList.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.label}
-                </option>
-              ))
-            )}
-          </select>
-
-          <select
-            aria-label="Subject Scope Mode"
-            value={scopeMode}
-            onChange={(e) => {
-              setScopeMode(e.target.value as SubjectScopeMode);
-              setStagedToAdd({});
-              setStatusMessage('');
-            }}
-            style={{
-              height: 36,
-              padding: '0 10px',
-              borderRadius: 8,
-              border: '1px solid #cbd5e1',
-              backgroundColor: '#ffffff',
-              color: '#0f172a',
-              fontSize: 13,
-              fontWeight: 500,
-              cursor: 'pointer',
-            }}
-          >
-            <option value="all">All Subjects / Classes</option>
-            <option value="classwise">Class-wise</option>
-          </select>
-
-          {scopeMode === 'all' && (
-            <select
-              aria-label="Filter by Class"
-              value={classFilterInAllMode}
-              onChange={(e) => {
-                setClassFilterInAllMode(e.target.value);
-                setStatusMessage('');
-              }}
-              style={{
-                height: 36,
-                minWidth: 150,
-                padding: '0 10px',
-                borderRadius: 8,
-                border: '1px solid #cbd5e1',
-                backgroundColor: '#ffffff',
-                color: '#0f172a',
-                fontSize: 13,
-                fontWeight: 500,
-                cursor: 'pointer',
-              }}
-            >
-              <option value="ALL">All Classes</option>
-              {normalizedClasses.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.label}
-                </option>
-              ))}
-            </select>
-          )}
-
-          {scopeMode === 'classwise' && (
-            <select
-              aria-label="Select Class"
-              value={activeClassId}
-              onChange={(e) => {
-                setSelectedClassId(e.target.value);
-                setStagedToAdd({});
-                setStatusMessage('');
-              }}
-              style={{
-                height: 36,
-                minWidth: 140,
-                padding: '0 10px',
-                borderRadius: 8,
-                border: '1px solid #cbd5e1',
-                backgroundColor: '#ffffff',
-                color: '#0f172a',
-                fontSize: 13,
-                fontWeight: 500,
-                cursor: 'pointer',
-              }}
-            >
-              {normalizedClasses.length === 0 ? (
-                <option value="">No classes available</option>
-              ) : (
-                normalizedClasses.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.label}
-                  </option>
-                ))
-              )}
-            </select>
-          )}
-
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           <button
             type="button"
-            onClick={handleAssign}
+            onClick={() => {
+              setPanelSection('assign');
+              setListSelectorOpen(false);
+            }}
             style={{
-              height: 36,
-              padding: '0 16px',
-              borderRadius: 8,
-              border: 'none',
-              backgroundColor: '#0f172a',
-              color: '#ffffff',
-              fontSize: 13,
+              height: 32,
+              padding: '0 14px',
+              borderRadius: 7,
+              border: '1px solid #cbd5e1',
+              backgroundColor: panelSection === 'assign' ? '#0f172a' : '#ffffff',
+              color: panelSection === 'assign' ? '#ffffff' : '#0f172a',
+              fontSize: 12,
               fontWeight: 600,
               cursor: 'pointer',
             }}
           >
-            Assign
+            Assign Periods
           </button>
-        </div>
-      </div>
 
-      {/* Search & Bulk Bar */}
-      <div
-        style={{
-          display: 'flex',
-          flexWrap: 'wrap',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: 10,
-          padding: '10px 18px',
-          borderBottom: '1px solid #f1f5f9',
-          backgroundColor: '#ffffff',
-        }}
-      >
-        <input
-          type="text"
-          value={searchQuery}
-          onChange={(e) => setSearchQuery(e.target.value)}
-          placeholder="Search subjects..."
-          aria-label="Search subjects"
-          style={{
-            height: 32,
-            minWidth: 220,
-            padding: '0 10px',
-            borderRadius: 7,
-            border: '1px solid #e2e8f0',
-            backgroundColor: '#f8fafc',
-            color: '#0f172a',
-            fontSize: 13,
-            outline: 'none',
-          }}
-        />
-
-        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
-          {unassignedVisibleSubjects.length > 0 && (
-            <button
-              type="button"
-              onClick={handleToggleSelectAllUnassigned}
-              style={{
-                height: 32,
-                padding: '0 12px',
-                borderRadius: 7,
-                border: '1px solid #cbd5e1',
-                backgroundColor: allUnassignedVisibleStaged ? '#1d4ed8' : '#f8fafc',
-                color: allUnassignedVisibleStaged ? '#ffffff' : '#0f172a',
-                fontSize: 12,
-                fontWeight: 500,
-                cursor: 'pointer',
-              }}
-            >
-              {allUnassignedVisibleStaged
-                ? `Unstage All (${unassignedVisibleSubjects.length})`
-                : `Add All (${unassignedVisibleSubjects.length})`}
-            </button>
-          )}
-
-          {(stagedSubjectsList.length > 0 || searchQuery.trim() !== '') && (
-            <button
-              type="button"
-              onClick={handleClearArea}
-              style={{
-                height: 32,
-                padding: '0 12px',
-                borderRadius: 7,
-                border: '1px solid #e2e8f0',
-                backgroundColor: '#ffffff',
-                color: '#475569',
-                fontSize: 12,
-                fontWeight: 500,
-                cursor: 'pointer',
-              }}
-            >
-              Clear
-            </button>
-          )}
-        </div>
-      </div>
-
-      {statusMessage && (
-        <div
-          style={{
-            padding: '8px 18px',
-            fontSize: 12,
-            fontWeight: 500,
-            color: '#0f172a',
-            backgroundColor: '#f1f5f9',
-            borderBottom: '1px solid #e2e8f0',
-          }}
-        >
-          {statusMessage}
-        </div>
-      )}
-
-      {/* Subjects List Grid */}
-      <div
-        style={{
-          maxHeight: 380,
-          overflowY: 'auto',
-          padding: '14px 18px',
-          display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fill, minmax(290px, 1fr))',
-          gap: 10,
-        }}
-      >
-        {filteredSubjects.length === 0 ? (
-          <div
+          <button
+            type="button"
+            onClick={() => {
+              setPanelSection('list');
+              setListSelectorOpen(true);
+            }}
             style={{
-              gridColumn: '1 / -1',
-              padding: '24px 12px',
-              textAlign: 'center',
-              fontSize: 13,
-              color: '#64748b',
+              height: 32,
+              padding: '0 14px',
+              borderRadius: 7,
+              border: '1px solid #cbd5e1',
+              backgroundColor: panelSection === 'list' ? '#0f172a' : '#ffffff',
+              color: panelSection === 'list' ? '#ffffff' : '#0f172a',
+              fontSize: 12,
+              fontWeight: 600,
+              cursor: 'pointer',
             }}
           >
-            {scopeMode === 'classwise'
-              ? 'No subjects found for the selected class.'
-              : 'No matching subjects found.'}
-          </div>
-        ) : (
-          filteredSubjects.map((sub) => {
-            const assigned = isSubjectAssigned(sub.id);
-            const isStaged = !assigned && Boolean(stagedToAdd[sub.id]);
-            const periodsText = sub.actualPeriods || '0';
+            List · View Assigned Periods
+          </button>
+        </div>
 
-            // Button color & text:
-            // Assigned subject -> "Remove" (Red tone)
-            // Unassigned subject -> "Add" (Blue tone; deeper blue when staged before Assign)
-            const actionLabel = assigned ? 'Remove' : isStaged ? 'Added' : 'Add';
+        {panelSection === 'list' && (
+          <button
+            type="button"
+            onClick={() => setListSelectorOpen((prev) => !prev)}
+            style={{
+              height: 30,
+              padding: '0 12px',
+              borderRadius: 7,
+              border: '1px solid #93c5fd',
+              backgroundColor: '#eff6ff',
+              color: '#1d4ed8',
+              fontSize: 12,
+              fontWeight: 600,
+              cursor: 'pointer',
+            }}
+          >
+            {listSelectorOpen ? 'Hide Teacher List' : 'Select Teacher'}
+          </button>
+        )}
+      </div>
 
-            const buttonStyle: React.CSSProperties = assigned
-              ? {
-                  height: 28,
-                  padding: '0 10px',
-                  borderRadius: 6,
-                  border: '1px solid #fca5a5',
-                  backgroundColor: '#dc2626',
-                  color: '#ffffff',
-                  fontSize: 12,
-                  fontWeight: 600,
-                  cursor: 'pointer',
-                  flexShrink: 0,
-                }
-              : isStaged
-              ? {
-                  height: 28,
-                  padding: '0 10px',
-                  borderRadius: 6,
-                  border: '1px solid #1d4ed8',
-                  backgroundColor: '#1d4ed8',
-                  color: '#ffffff',
-                  fontSize: 12,
-                  fontWeight: 600,
-                  cursor: 'pointer',
-                  flexShrink: 0,
-                }
-              : {
-                  height: 28,
-                  padding: '0 10px',
-                  borderRadius: 6,
-                  border: '1px solid #93c5fd',
-                  backgroundColor: '#eff6ff',
-                  color: '#1d4ed8',
-                  fontSize: 12,
-                  fontWeight: 600,
-                  cursor: 'pointer',
-                  flexShrink: 0,
-                };
-
-            return (
+      {panelSection === 'list' ? (
+        <div style={{ padding: '16px 18px' }}>
+          {listSelectorOpen && (
+            <div
+              style={{
+                marginBottom: 16,
+                border: '1px solid #cbd5e1',
+                borderRadius: 10,
+                backgroundColor: '#f8fafc',
+                overflow: 'hidden',
+              }}
+            >
               <div
-                key={sub.id}
+                style={{
+                  padding: '9px 14px',
+                  fontSize: 12,
+                  fontWeight: 600,
+                  color: '#334155',
+                  borderBottom: '1px solid #e2e8f0',
+                  backgroundColor: '#f1f5f9',
+                }}
+              >
+                Select a Teacher (Scroll Window)
+              </div>
+              <div
+                role="listbox"
+                aria-label="Select a teacher to view assigned periods"
+                style={{
+                  maxHeight: 190,
+                  overflowY: 'auto',
+                  padding: 6,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 4,
+                }}
+              >
+                {teacherList.length === 0 ? (
+                  <div
+                    style={{
+                      padding: 14,
+                      fontSize: 13,
+                      color: '#64748b',
+                      textAlign: 'center',
+                    }}
+                  >
+                    No teachers available.
+                  </div>
+                ) : (
+                  teacherList.map((t) => {
+                    const isSelected = t.id === listSelectedTeacherId;
+                    const tAssignments = assignments.filter((a) => a.teacherId === t.id);
+                    const countSubjects = tAssignments.reduce((acc, a) => {
+                      const c = Object.values(a.subjects || {}).filter(
+                        (s) => s?.selected
+                      ).length;
+                      return acc + c;
+                    }, 0);
+
+                    return (
+                      <button
+                        key={t.id}
+                        type="button"
+                        onClick={() => {
+                          setListSelectedTeacherId(t.id);
+                          setListSelectorOpen(false);
+                        }}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          width: '100%',
+                          padding: '9px 12px',
+                          borderRadius: 7,
+                          border: isSelected
+                            ? '1px solid #1d4ed8'
+                            : '1px solid transparent',
+                          backgroundColor: isSelected ? '#eff6ff' : '#ffffff',
+                          color: '#0f172a',
+                          fontSize: 13,
+                          fontWeight: isSelected ? 600 : 500,
+                          textAlign: 'left',
+                          cursor: 'pointer',
+                        }}
+                      >
+                        <span>{t.label}</span>
+                        <span
+                          style={{
+                            fontSize: 11,
+                            color: countSubjects > 0 ? '#15803d' : '#64748b',
+                            fontWeight: 600,
+                          }}
+                        >
+                          {countSubjects} subject{countSubjects === 1 ? '' : 's'}
+                        </span>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+          )}
+
+          {!listSelectedTeacherId ? (
+            <div
+              style={{
+                padding: '24px 12px',
+                textAlign: 'center',
+                fontSize: 13,
+                color: '#64748b',
+              }}
+            >
+              Select a teacher from the scroll window to view class-wise assigned periods.
+            </div>
+          ) : (
+            <div>
+              <div
                 style={{
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'space-between',
+                  flexWrap: 'wrap',
                   gap: 8,
-                  padding: '9px 12px',
-                  borderRadius: 9,
-                  border: assigned
-                    ? '1px solid #fecaca'
-                    : isStaged
-                    ? '1px solid #93c5fd'
-                    : '1px solid #e2e8f0',
-                  backgroundColor: assigned
-                    ? '#fff5f5'
-                    : isStaged
-                    ? '#f8fafc'
-                    : '#ffffff',
+                  marginBottom: 12,
                 }}
               >
-                <div
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: 8,
-                    minWidth: 0,
-                    flex: 1,
-                  }}
-                >
-                  <button
-                    type="button"
-                    onClick={() => handleRowActionClick(sub.id)}
-                    style={buttonStyle}
-                  >
-                    {actionLabel}
-                  </button>
-
-                  <span
-                    title={sub.label}
-                    style={{
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                      whiteSpace: 'nowrap',
-                      fontSize: 13,
-                      fontWeight: assigned || isStaged ? 600 : 400,
-                      color: '#0f172a',
-                    }}
-                  >
-                    {sub.label}
-                    {sub.classBadge && (
-                      <span
-                        style={{
-                          marginLeft: 6,
-                          fontSize: 11,
-                          color: '#64748b',
-                          fontWeight: 500,
-                        }}
-                      >
-                        · {sub.classBadge}
-                      </span>
-                    )}
-                  </span>
+                <div style={{ fontSize: 14, fontWeight: 600, color: '#0f172a' }}>
+                  {selectedListTeacherLabel} — Class-wise Assigned Periods
                 </div>
-
-                {/* Read-only / non-editable periods/wk */}
-                <div
-                  aria-label={`${sub.label} periods per week`}
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    minWidth: 66,
-                    height: 28,
-                    padding: '0 8px',
-                    borderRadius: 6,
-                    border: '1px solid #e2e8f0',
-                    backgroundColor: '#f8fafc',
-                    color: '#334155',
-                    fontSize: 12,
-                    fontWeight: 600,
-                    userSelect: 'none',
-                    flexShrink: 0,
-                  }}
-                >
-                  {periodsText} periods
+                <div style={{ fontSize: 12, fontWeight: 600, color: '#334155' }}>
+                  Total Subjects: {teacherClasswiseRows.length} · Total Periods:{' '}
+                  {listTotalPeriods}
                 </div>
               </div>
-            );
-          })
-        )}
-      </div>
+
+              {teacherClasswiseRows.length === 0 ? (
+                <div
+                  style={{
+                    padding: '24px 12px',
+                    textAlign: 'center',
+                    fontSize: 13,
+                    color: '#64748b',
+                    border: '1px solid #e2e8f0',
+                    borderRadius: 8,
+                  }}
+                >
+                  No periods assigned to this teacher yet.
+                </div>
+              ) : (
+                <div style={{ overflowX: 'auto' }}>
+                  <table
+                    style={{
+                      width: '100%',
+                      borderCollapse: 'collapse',
+                      fontSize: 13,
+                      border: '1px solid #cbd5e1',
+                    }}
+                  >
+                    <thead>
+                      <tr style={{ backgroundColor: '#f8fafc' }}>
+                        <th
+                          style={{
+                            textAlign: 'left',
+                            padding: '10px 14px',
+                            borderBottom: '1px solid #cbd5e1',
+                            borderRight: '1px solid #e2e8f0',
+                            fontWeight: 600,
+                            color: '#0f172a',
+                          }}
+                        >
+                          Class
+                        </th>
+                        <th
+                          style={{
+                            textAlign: 'left',
+                            padding: '10px 14px',
+                            borderBottom: '1px solid #cbd5e1',
+                            borderRight: '1px solid #e2e8f0',
+                            fontWeight: 600,
+                            color: '#0f172a',
+                          }}
+                        >
+                          Subject
+                        </th>
+                        <th
+                          style={{
+                            textAlign: 'center',
+                            padding: '10px 14px',
+                            borderBottom: '1px solid #cbd5e1',
+                            fontWeight: 600,
+                            color: '#0f172a',
+                            width: 140,
+                          }}
+                        >
+                          Assigned Periods
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {teacherClasswiseRows.map((row, idx) => (
+                        <tr
+                          key={`${row.className}-${row.subjectName}-${idx}`}
+                          style={{
+                            backgroundColor: idx % 2 === 0 ? '#ffffff' : '#f8fafc',
+                          }}
+                        >
+                          <td
+                            style={{
+                              padding: '9px 14px',
+                              borderBottom: '1px solid #e2e8f0',
+                              borderRight: '1px solid #e2e8f0',
+                              fontWeight: 600,
+                              color: '#0f172a',
+                            }}
+                          >
+                            {row.className}
+                          </td>
+                          <td
+                            style={{
+                              padding: '9px 14px',
+                              borderBottom: '1px solid #e2e8f0',
+                              borderRight: '1px solid #e2e8f0',
+                              color: '#0f172a',
+                            }}
+                          >
+                            {row.subjectName}
+                          </td>
+                          <td
+                            style={{
+                              padding: '9px 14px',
+                              borderBottom: '1px solid #e2e8f0',
+                              textAlign: 'center',
+                              fontWeight: 600,
+                              color: '#1e293b',
+                            }}
+                          >
+                            {row.periods}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                    <tfoot>
+                      <tr style={{ backgroundColor: '#f1f5f9' }}>
+                        <td
+                          colSpan={2}
+                          style={{
+                            padding: '10px 14px',
+                            borderTop: '1px solid #cbd5e1',
+                            borderRight: '1px solid #e2e8f0',
+                            textAlign: 'right',
+                            fontWeight: 700,
+                            color: '#0f172a',
+                          }}
+                        >
+                          Total Periods / Week
+                        </td>
+                        <td
+                          style={{
+                            padding: '10px 14px',
+                            borderTop: '1px solid #cbd5e1',
+                            textAlign: 'center',
+                            fontWeight: 700,
+                            color: '#0f172a',
+                          }}
+                        >
+                          {listTotalPeriods}
+                        </td>
+                      </tr>
+                    </tfoot>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      ) : (
+        <>
+          <div
+            style={{
+              display: 'flex',
+              flexWrap: 'wrap',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 12,
+              padding: '14px 18px',
+              borderBottom: '1px solid #e2e8f0',
+              backgroundColor: '#f8fafc',
+            }}
+          >
+            <div>
+              <div style={{ fontSize: 15, fontWeight: 600, color: '#0f172a' }}>
+                Assign Periods
+              </div>
+              <div style={{ fontSize: 12, color: '#64748b', marginTop: 2 }}>
+                To add: {stagedSubjectsList.length} subject
+                {stagedSubjectsList.length === 1 ? '' : 's'} · {stagedPeriodsSum} period
+                {stagedPeriodsSum === 1 ? '' : 's'}
+                {assignedCountInScope > 0
+                  ? ` · Assigned: ${assignedCountInScope}`
+                  : ''}
+              </div>
+            </div>
+
+            <div
+              style={{
+                display: 'flex',
+                flexWrap: 'wrap',
+                alignItems: 'center',
+                gap: 10,
+              }}
+            >
+              <select
+                aria-label="Select Teacher"
+                value={activeTeacherId}
+                onChange={(e) => {
+                  setSelectedTeacherId(e.target.value);
+                  setStagedToAdd({});
+                  setStatusMessage('');
+                }}
+                style={{
+                  height: 36,
+                  minWidth: 180,
+                  padding: '0 10px',
+                  borderRadius: 8,
+                  border: '1px solid #cbd5e1',
+                  backgroundColor: '#ffffff',
+                  color: '#0f172a',
+                  fontSize: 13,
+                  fontWeight: 500,
+                  cursor: 'pointer',
+                }}
+              >
+                {teacherList.length === 0 ? (
+                  <option value="">No teachers available</option>
+                ) : (
+                  teacherList.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.label}
+                    </option>
+                  ))
+                )}
+              </select>
+
+              <select
+                aria-label="Subject Scope Mode"
+                value={scopeMode}
+                onChange={(e) => {
+                  setScopeMode(e.target.value as SubjectScopeMode);
+                  setStagedToAdd({});
+                  setStatusMessage('');
+                }}
+                style={{
+                  height: 36,
+                  padding: '0 10px',
+                  borderRadius: 8,
+                  border: '1px solid #cbd5e1',
+                  backgroundColor: '#ffffff',
+                  color: '#0f172a',
+                  fontSize: 13,
+                  fontWeight: 500,
+                  cursor: 'pointer',
+                }}
+              >
+                <option value="all">All Subjects / Classes</option>
+                <option value="classwise">Class-wise</option>
+              </select>
+
+              {scopeMode === 'all' && (
+                <select
+                  aria-label="Filter by Class"
+                  value={classFilterInAllMode}
+                  onChange={(e) => {
+                    setClassFilterInAllMode(e.target.value);
+                    setStatusMessage('');
+                  }}
+                  style={{
+                    height: 36,
+                    minWidth: 150,
+                    padding: '0 10px',
+                    borderRadius: 8,
+                    border: '1px solid #cbd5e1',
+                    backgroundColor: '#ffffff',
+                    color: '#0f172a',
+                    fontSize: 13,
+                    fontWeight: 500,
+                    cursor: 'pointer',
+                  }}
+                >
+                  <option value="ALL">All Classes</option>
+                  {normalizedClasses.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.label}
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              {scopeMode === 'classwise' && (
+                <select
+                  aria-label="Select Class"
+                  value={activeClassId}
+                  onChange={(e) => {
+                    setSelectedClassId(e.target.value);
+                    setStagedToAdd({});
+                    setStatusMessage('');
+                  }}
+                  style={{
+                    height: 36,
+                    minWidth: 140,
+                    padding: '0 10px',
+                    borderRadius: 8,
+                    border: '1px solid #cbd5e1',
+                    backgroundColor: '#ffffff',
+                    color: '#0f172a',
+                    fontSize: 13,
+                    fontWeight: 500,
+                    cursor: 'pointer',
+                  }}
+                >
+                  {normalizedClasses.length === 0 ? (
+                    <option value="">No classes available</option>
+                  ) : (
+                    normalizedClasses.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.label}
+                      </option>
+                    ))
+                  )}
+                </select>
+              )}
+
+              <button
+                type="button"
+                onClick={handleAssign}
+                style={{
+                  height: 36,
+                  padding: '0 16px',
+                  borderRadius: 8,
+                  border: 'none',
+                  backgroundColor: '#0f172a',
+                  color: '#ffffff',
+                  fontSize: 13,
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                }}
+              >
+                Assign
+              </button>
+            </div>
+          </div>
+
+          <div
+            style={{
+              display: 'flex',
+              flexWrap: 'wrap',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 10,
+              padding: '10px 18px',
+              borderBottom: '1px solid #f1f5f9',
+              backgroundColor: '#ffffff',
+            }}
+          >
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search subjects..."
+              aria-label="Search subjects"
+              style={{
+                height: 32,
+                minWidth: 220,
+                padding: '0 10px',
+                borderRadius: 7,
+                border: '1px solid #e2e8f0',
+                backgroundColor: '#f8fafc',
+                color: '#0f172a',
+                fontSize: 13,
+                outline: 'none',
+              }}
+            />
+
+            <div
+              style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}
+            >
+              {unassignedVisibleSubjects.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleToggleSelectAllUnassigned}
+                  style={{
+                    height: 32,
+                    padding: '0 12px',
+                    borderRadius: 7,
+                    border: '1px solid #cbd5e1',
+                    backgroundColor: allUnassignedVisibleStaged ? '#1d4ed8' : '#f8fafc',
+                    color: allUnassignedVisibleStaged ? '#ffffff' : '#0f172a',
+                    fontSize: 12,
+                    fontWeight: 500,
+                    cursor: 'pointer',
+                  }}
+                >
+                  {allUnassignedVisibleStaged
+                    ? `Unstage All (${unassignedVisibleSubjects.length})`
+                    : `Add All (${unassignedVisibleSubjects.length})`}
+                </button>
+              )}
+
+              {(stagedSubjectsList.length > 0 || searchQuery.trim() !== '') && (
+                <button
+                  type="button"
+                  onClick={handleClearArea}
+                  style={{
+                    height: 32,
+                    padding: '0 12px',
+                    borderRadius: 7,
+                    border: '1px solid #e2e8f0',
+                    backgroundColor: '#ffffff',
+                    color: '#475569',
+                    fontSize: 12,
+                    fontWeight: 500,
+                    cursor: 'pointer',
+                  }}
+                >
+                  Clear
+                </button>
+              )}
+            </div>
+          </div>
+
+          {statusMessage && (
+            <div
+              style={{
+                padding: '8px 18px',
+                fontSize: 12,
+                fontWeight: 500,
+                color: '#0f172a',
+                backgroundColor: '#f1f5f9',
+                borderBottom: '1px solid #e2e8f0',
+              }}
+            >
+              {statusMessage}
+            </div>
+          )}
+
+          <div
+            style={{
+              maxHeight: 380,
+              overflowY: 'auto',
+              padding: '14px 18px',
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fill, minmax(290px, 1fr))',
+              gap: 10,
+            }}
+          >
+            {filteredSubjects.length === 0 ? (
+              <div
+                style={{
+                  gridColumn: '1 / -1',
+                  padding: '24px 12px',
+                  textAlign: 'center',
+                  fontSize: 13,
+                  color: '#64748b',
+                }}
+              >
+                {scopeMode === 'classwise'
+                  ? 'No subjects found for the selected class.'
+                  : 'No matching subjects found.'}
+              </div>
+            ) : (
+              filteredSubjects.map((sub) => {
+                const assigned = isSubjectAssigned(sub.id);
+                const isStaged = !assigned && Boolean(stagedToAdd[sub.id]);
+                const periodsText = sub.actualPeriods || '0';
+
+                const actionLabel = assigned ? 'Remove' : isStaged ? 'Added' : 'Add';
+
+                const buttonStyle: React.CSSProperties = assigned
+                  ? {
+                      height: 28,
+                      padding: '0 10px',
+                      borderRadius: 6,
+                      border: '1px solid #fca5a5',
+                      backgroundColor: '#dc2626',
+                      color: '#ffffff',
+                      fontSize: 12,
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                      flexShrink: 0,
+                    }
+                  : isStaged
+                  ? {
+                      height: 28,
+                      padding: '0 10px',
+                      borderRadius: 6,
+                      border: '1px solid #1d4ed8',
+                      backgroundColor: '#1d4ed8',
+                      color: '#ffffff',
+                      fontSize: 12,
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                      flexShrink: 0,
+                    }
+                  : {
+                      height: 28,
+                      padding: '0 10px',
+                      borderRadius: 6,
+                      border: '1px solid #93c5fd',
+                      backgroundColor: '#eff6ff',
+                      color: '#1d4ed8',
+                      fontSize: 12,
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                      flexShrink: 0,
+                    };
+
+                return (
+                  <div
+                    key={sub.id}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 8,
+                      padding: '9px 12px',
+                      borderRadius: 9,
+                      border: assigned
+                        ? '1px solid #fecaca'
+                        : isStaged
+                        ? '1px solid #93c5fd'
+                        : '1px solid #e2e8f0',
+                      backgroundColor: assigned
+                        ? '#fff5f5'
+                        : isStaged
+                        ? '#f8fafc'
+                        : '#ffffff',
+                    }}
+                  >
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 8,
+                        minWidth: 0,
+                        flex: 1,
+                      }}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => handleRowActionClick(sub.id)}
+                        style={buttonStyle}
+                      >
+                        {actionLabel}
+                      </button>
+
+                      <span
+                        title={sub.label}
+                        style={{
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                          fontSize: 13,
+                          fontWeight: assigned || isStaged ? 600 : 400,
+                          color: '#0f172a',
+                        }}
+                      >
+                        {sub.label}
+                        {sub.classBadge && (
+                          <span
+                            style={{
+                              marginLeft: 6,
+                              fontSize: 11,
+                              color: '#64748b',
+                              fontWeight: 500,
+                            }}
+                          >
+                            · {sub.classBadge}
+                          </span>
+                        )}
+                      </span>
+                    </div>
+
+                    <div
+                      aria-label={`${sub.label} periods per week`}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        minWidth: 66,
+                        height: 28,
+                        padding: '0 8px',
+                        borderRadius: 6,
+                        border: '1px solid #e2e8f0',
+                        backgroundColor: '#f8fafc',
+                        color: '#334155',
+                        fontSize: 12,
+                        fontWeight: 600,
+                        userSelect: 'none',
+                        flexShrink: 0,
+                      }}
+                    >
+                      {periodsText} periods
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </>
+      )}
     </div>
   );
 };
