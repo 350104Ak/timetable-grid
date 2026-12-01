@@ -23,7 +23,15 @@ interface OptionItem {
   code?: string;
   classId?: string | number;
   classIds?: Array<string | number>;
-  classes?: Array<string | number | { id?: string | number }>;
+  classes?: Array<string | number | { id?: string | number; name?: string; title?: string; label?: string; code?: string }>;
+  className?: string;
+  class?: string | number | { id?: string | number; name?: string; title?: string; label?: string; code?: string };
+  periodsPerWeek?: number | string;
+  periods?: number | string;
+  weeklyPeriods?: number | string;
+  hoursPerWeek?: number | string;
+  periodCount?: number | string;
+  count?: number | string;
 }
 
 interface Props {
@@ -34,6 +42,16 @@ interface Props {
   onChange: (next: TeacherPeriodAssignment[]) => void;
 }
 
+interface NormalizedClass {
+  id: string;
+  name: string;
+  code: string;
+  label: string;
+  aliases: Set<string>;
+}
+
+const normalizeText = (val: unknown): string => String(val ?? '').trim().toLowerCase();
+
 const getId = (item: OptionItem, idx: number): string =>
   String(item?.id ?? item?.code ?? item?.name ?? idx);
 
@@ -43,27 +61,107 @@ const getLabel = (item: OptionItem, idx: number): string => {
   return `${base}${suffix}`;
 };
 
-const subjectBelongsToClass = (sub: OptionItem, targetClassId: string): boolean => {
-  if (!targetClassId) return true;
+const extractSubjectPeriods = (sub: OptionItem): string => {
+  const candidates = [
+    sub?.periodsPerWeek,
+    sub?.periods,
+    sub?.weeklyPeriods,
+    sub?.hoursPerWeek,
+    sub?.periodCount,
+    sub?.count,
+  ];
 
-  if (sub.classId !== undefined && sub.classId !== null && String(sub.classId) !== '') {
-    return String(sub.classId) === targetClassId;
-  }
-
-  if (Array.isArray(sub.classIds) && sub.classIds.length > 0) {
-    return sub.classIds.some((cid) => String(cid) === targetClassId);
-  }
-
-  if (Array.isArray(sub.classes) && sub.classes.length > 0) {
-    return sub.classes.some((c) => {
-      if (typeof c === 'string' || typeof c === 'number') {
-        return String(c) === targetClassId;
+  for (const val of candidates) {
+    if (val === undefined || val === null || val === '') continue;
+    const digits = String(val).replace(/\D/g, '');
+    if (digits !== '') {
+      const parsed = parseInt(digits, 10);
+      if (!Number.isNaN(parsed) && parsed >= 0) {
+        return String(parsed);
       }
-      return c?.id !== undefined && String(c.id) === targetClassId;
-    });
+    }
+  }
+
+  return '';
+};
+
+const extractClassTokensFromItem = (entry: unknown): string[] => {
+  if (entry === undefined || entry === null) return [];
+  if (typeof entry === 'string' || typeof entry === 'number') {
+    const raw = String(entry).trim();
+    return raw ? [normalizeText(raw)] : [];
+  }
+  if (typeof entry === 'object') {
+    const obj = entry as {
+      id?: string | number;
+      name?: string;
+      title?: string;
+      label?: string;
+      code?: string;
+    };
+    return [obj.id, obj.code, obj.name, obj.title, obj.label]
+      .map(normalizeText)
+      .filter(Boolean);
+  }
+  return [];
+};
+
+const subjectBelongsToClass = (
+  sub: OptionItem,
+  targetClass: NormalizedClass | undefined
+): boolean => {
+  if (!targetClass) return true;
+
+  const collectedTokens = new Set<string>();
+
+  const singleFields = [sub.classId, sub.className];
+  for (const f of singleFields) {
+    const n = normalizeText(f);
+    if (n) collectedTokens.add(n);
+  }
+
+  for (const t of extractClassTokensFromItem(sub.class)) {
+    collectedTokens.add(t);
+  }
+
+  if (Array.isArray(sub.classIds)) {
+    for (const cid of sub.classIds) {
+      for (const t of extractClassTokensFromItem(cid)) {
+        collectedTokens.add(t);
+      }
+    }
+  }
+
+  if (Array.isArray(sub.classes)) {
+    for (const c of sub.classes) {
+      for (const t of extractClassTokensFromItem(c)) {
+        collectedTokens.add(t);
+      }
+    }
+  }
+
+  for (const alias of targetClass.aliases) {
+    if (collectedTokens.has(alias)) {
+      return true;
+    }
   }
 
   return false;
+};
+
+const findClassBadgeLabel = (
+  sub: OptionItem,
+  normalizedClasses: NormalizedClass[]
+): string => {
+  for (const cls of normalizedClasses) {
+    if (subjectBelongsToClass(sub, cls)) {
+      return cls.name || cls.label;
+    }
+  }
+  if (typeof sub.className === 'string' && sub.className.trim()) {
+    return sub.className.trim();
+  }
+  return '';
 };
 
 export const ActionTeacherAssignmentPanel: React.FC<Props> = ({
@@ -78,8 +176,20 @@ export const ActionTeacherAssignmentPanel: React.FC<Props> = ({
     [teachers]
   );
 
-  const classList = useMemo(
-    () => (classes || []).map((c, i) => ({ id: getId(c, i), label: getLabel(c, i) })),
+  const normalizedClasses: NormalizedClass[] = useMemo(
+    () =>
+      (classes || []).map((c, i) => {
+        const id = getId(c, i);
+        const name = String(c?.name ?? c?.title ?? c?.label ?? `Class ${i + 1}`).trim();
+        const code = String(c?.code ?? '').trim();
+        const label = getLabel(c, i);
+        const aliases = new Set<string>(
+          [id, c?.id, code, name, c?.title, c?.label]
+            .map(normalizeText)
+            .filter(Boolean)
+        );
+        return { id, name, code, label, aliases };
+      }),
     [classes]
   );
 
@@ -88,12 +198,18 @@ export const ActionTeacherAssignmentPanel: React.FC<Props> = ({
   );
   const [scopeMode, setScopeMode] = useState<SubjectScopeMode>('all');
   const [selectedClassId, setSelectedClassId] = useState<string>(
-    () => classList[0]?.id ?? ''
+    () => normalizedClasses[0]?.id ?? ''
   );
+  const [classFilterInAllMode, setClassFilterInAllMode] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState<string>('');
 
   const activeTeacherId = selectedTeacherId || teacherList[0]?.id || '';
-  const activeClassId = selectedClassId || classList[0]?.id || '';
+  const activeClassId = selectedClassId || normalizedClasses[0]?.id || '';
+
+  const activeClassObj = useMemo(
+    () => normalizedClasses.find((c) => c.id === activeClassId),
+    [normalizedClasses, activeClassId]
+  );
 
   const assignmentKey = useMemo(
     () =>
@@ -116,22 +232,45 @@ export const ActionTeacherAssignmentPanel: React.FC<Props> = ({
 
   const scopedSubjects = useMemo(() => {
     const rawList = subjects || [];
+
     const baseList =
       scopeMode === 'classwise'
-        ? rawList.filter((s) => subjectBelongsToClass(s, activeClassId))
-        : rawList;
+        ? rawList.filter((s) => subjectBelongsToClass(s, activeClassObj))
+        : classFilterInAllMode === 'ALL'
+        ? rawList
+        : rawList.filter((s) => {
+            const target = normalizedClasses.find((c) => c.id === classFilterInAllMode);
+            return subjectBelongsToClass(s, target);
+          });
 
     return baseList.map((s, i) => ({
       id: getId(s, i),
       label: getLabel(s, i),
+      defaultPeriods: extractSubjectPeriods(s),
+      classBadge: findClassBadgeLabel(s, normalizedClasses),
     }));
-  }, [subjects, scopeMode, activeClassId]);
+  }, [subjects, scopeMode, activeClassObj, classFilterInAllMode, normalizedClasses]);
 
   const filteredSubjects = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     if (!q) return scopedSubjects;
-    return scopedSubjects.filter((s) => s.label.toLowerCase().includes(q));
+    return scopedSubjects.filter(
+      (s) =>
+        s.label.toLowerCase().includes(q) ||
+        s.classBadge.toLowerCase().includes(q)
+    );
   }, [scopedSubjects, searchQuery]);
+
+  const getEffectivePeriodsValue = (sub: {
+    id: string;
+    defaultPeriods: string;
+  }): string => {
+    const saved = currentAssignment?.subjects?.[sub.id];
+    if (saved && saved.periods !== undefined && saved.periods !== '') {
+      return saved.periods;
+    }
+    return sub.defaultPeriods;
+  };
 
   const upsertSubjects = (
     updater: (
@@ -161,30 +300,67 @@ export const ActionTeacherAssignmentPanel: React.FC<Props> = ({
     ]);
   };
 
-  const toggleSubject = (subId: string) => {
+  const toggleSubject = (sub: { id: string; defaultPeriods: string }) => {
     upsertSubjects((prev) => {
-      const cur = prev[subId] ?? { selected: false, periods: '' };
+      const cur = prev[sub.id];
+      const nextSelected = !Boolean(cur?.selected);
+      const periodsToUse =
+        cur?.periods !== undefined && cur.periods !== ''
+          ? cur.periods
+          : sub.defaultPeriods;
+
       return {
         ...prev,
-        [subId]: {
-          ...cur,
-          selected: !cur.selected,
+        [sub.id]: {
+          selected: nextSelected,
+          periods: periodsToUse,
         },
       };
     });
   };
 
-  const changePeriods = (subId: string, rawValue: string) => {
+  const changePeriods = (
+    sub: { id: string; defaultPeriods: string },
+    rawValue: string
+  ) => {
     const digitsOnly = rawValue.replace(/\D/g, '');
     upsertSubjects((prev) => {
-      const cur = prev[subId] ?? { selected: true, periods: '' };
+      const cur = prev[sub.id];
       return {
         ...prev,
-        [subId]: {
-          selected: digitsOnly !== '' ? true : cur.selected,
+        [sub.id]: {
+          selected: digitsOnly !== '' ? true : Boolean(cur?.selected),
           periods: digitsOnly,
         },
       };
+    });
+  };
+
+  const allVisibleSelected = useMemo(
+    () =>
+      filteredSubjects.length > 0 &&
+      filteredSubjects.every((s) => Boolean(currentAssignment?.subjects?.[s.id]?.selected)),
+    [filteredSubjects, currentAssignment]
+  );
+
+  const handleToggleSelectAllVisible = () => {
+    if (filteredSubjects.length === 0) return;
+    const shouldSelect = !allVisibleSelected;
+
+    upsertSubjects((prev) => {
+      const next = { ...prev };
+      for (const sub of filteredSubjects) {
+        const existing = next[sub.id];
+        const periodsToUse =
+          existing?.periods !== undefined && existing.periods !== ''
+            ? existing.periods
+            : sub.defaultPeriods;
+        next[sub.id] = {
+          selected: shouldSelect,
+          periods: periodsToUse,
+        };
+      }
+      return next;
     });
   };
 
@@ -200,7 +376,11 @@ export const ActionTeacherAssignmentPanel: React.FC<Props> = ({
       scopedSubjects.reduce((sum, s) => {
         const entry = currentAssignment?.subjects?.[s.id];
         if (!entry?.selected) return sum;
-        const n = parseInt(entry.periods, 10);
+        const effectiveStr =
+          entry.periods !== undefined && entry.periods !== ''
+            ? entry.periods
+            : s.defaultPeriods;
+        const n = parseInt(effectiveStr, 10);
         return sum + (Number.isNaN(n) ? 0 : n);
       }, 0),
     [scopedSubjects, currentAssignment]
@@ -306,6 +486,33 @@ export const ActionTeacherAssignmentPanel: React.FC<Props> = ({
             <option value="classwise">Class-wise</option>
           </select>
 
+          {scopeMode === 'all' && (
+            <select
+              aria-label="Filter by Class"
+              value={classFilterInAllMode}
+              onChange={(e) => setClassFilterInAllMode(e.target.value)}
+              style={{
+                height: 36,
+                minWidth: 150,
+                padding: '0 10px',
+                borderRadius: 8,
+                border: '1px solid #cbd5e1',
+                backgroundColor: '#ffffff',
+                color: '#0f172a',
+                fontSize: 13,
+                fontWeight: 500,
+                cursor: 'pointer',
+              }}
+            >
+              <option value="ALL">All Classes</option>
+              {normalizedClasses.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.label}
+                </option>
+              ))}
+            </select>
+          )}
+
           {scopeMode === 'classwise' && (
             <select
               aria-label="Select Class"
@@ -324,10 +531,10 @@ export const ActionTeacherAssignmentPanel: React.FC<Props> = ({
                 cursor: 'pointer',
               }}
             >
-              {classList.length === 0 ? (
+              {normalizedClasses.length === 0 ? (
                 <option value="">No classes available</option>
               ) : (
-                classList.map((c) => (
+                normalizedClasses.map((c) => (
                   <option key={c.id} value={c.id}>
                     {c.label}
                   </option>
@@ -338,7 +545,7 @@ export const ActionTeacherAssignmentPanel: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* Search & Clear Bar */}
+      {/* Search & Bulk Selection Bar */}
       <div
         style={{
           display: 'flex',
@@ -370,25 +577,49 @@ export const ActionTeacherAssignmentPanel: React.FC<Props> = ({
           }}
         />
 
-        {selectedCount > 0 && (
-          <button
-            type="button"
-            onClick={handleClearSelections}
-            style={{
-              height: 32,
-              padding: '0 12px',
-              borderRadius: 7,
-              border: '1px solid #e2e8f0',
-              backgroundColor: '#ffffff',
-              color: '#475569',
-              fontSize: 12,
-              fontWeight: 500,
-              cursor: 'pointer',
-            }}
-          >
-            Clear selection ({selectedCount})
-          </button>
-        )}
+        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+          {filteredSubjects.length > 0 && (
+            <button
+              type="button"
+              onClick={handleToggleSelectAllVisible}
+              style={{
+                height: 32,
+                padding: '0 12px',
+                borderRadius: 7,
+                border: '1px solid #cbd5e1',
+                backgroundColor: allVisibleSelected ? '#0f172a' : '#f8fafc',
+                color: allVisibleSelected ? '#ffffff' : '#0f172a',
+                fontSize: 12,
+                fontWeight: 500,
+                cursor: 'pointer',
+              }}
+            >
+              {allVisibleSelected
+                ? `Deselect All (${filteredSubjects.length})`
+                : `Select All (${filteredSubjects.length})`}
+            </button>
+          )}
+
+          {selectedCount > 0 && (
+            <button
+              type="button"
+              onClick={handleClearSelections}
+              style={{
+                height: 32,
+                padding: '0 12px',
+                borderRadius: 7,
+                border: '1px solid #e2e8f0',
+                backgroundColor: '#ffffff',
+                color: '#475569',
+                fontSize: 12,
+                fontWeight: 500,
+                cursor: 'pointer',
+              }}
+            >
+              Clear selection ({selectedCount})
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Subjects List Grid */}
@@ -398,7 +629,7 @@ export const ActionTeacherAssignmentPanel: React.FC<Props> = ({
           overflowY: 'auto',
           padding: '14px 18px',
           display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fill, minmax(265px, 1fr))',
+          gridTemplateColumns: 'repeat(auto-fill, minmax(275px, 1fr))',
           gap: 10,
         }}
       >
@@ -418,11 +649,9 @@ export const ActionTeacherAssignmentPanel: React.FC<Props> = ({
           </div>
         ) : (
           filteredSubjects.map((sub) => {
-            const entry = currentAssignment?.subjects?.[sub.id] ?? {
-              selected: false,
-              periods: '',
-            };
-            const isChecked = Boolean(entry.selected);
+            const entry = currentAssignment?.subjects?.[sub.id];
+            const isChecked = Boolean(entry?.selected);
+            const displayedPeriods = getEffectivePeriodsValue(sub);
 
             return (
               <div
@@ -455,7 +684,7 @@ export const ActionTeacherAssignmentPanel: React.FC<Props> = ({
                   <input
                     type="checkbox"
                     checked={isChecked}
-                    onChange={() => toggleSubject(sub.id)}
+                    onChange={() => toggleSubject(sub)}
                     style={{
                       width: 15,
                       height: 15,
@@ -463,15 +692,20 @@ export const ActionTeacherAssignmentPanel: React.FC<Props> = ({
                       accentColor: '#0f172a',
                     }}
                   />
-                  <span
-                    style={{
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                      whiteSpace: 'nowrap',
-                    }}
-                    title={sub.label}
-                  >
-                    {sub.label}
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    <span title={sub.label}>{sub.label}</span>
+                    {sub.classBadge && (
+                      <span
+                        style={{
+                          marginLeft: 6,
+                          fontSize: 11,
+                          color: '#64748b',
+                          fontWeight: 500,
+                        }}
+                      >
+                        · {sub.classBadge}
+                      </span>
+                    )}
                   </span>
                 </label>
 
@@ -488,8 +722,8 @@ export const ActionTeacherAssignmentPanel: React.FC<Props> = ({
                     inputMode="numeric"
                     aria-label={`${sub.label} periods`}
                     placeholder="0"
-                    value={entry.periods}
-                    onChange={(e) => changePeriods(sub.id, e.target.value)}
+                    value={displayedPeriods}
+                    onChange={(e) => changePeriods(sub, e.target.value)}
                     style={{
                       width: 54,
                       height: 30,
