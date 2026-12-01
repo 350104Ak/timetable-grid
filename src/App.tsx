@@ -1,3 +1,4 @@
+import { ActionTeacherAssignmentPanel, type TeacherPeriodAssignment } from './components/ActionTeacherAssignmentPanel';
 import PeriodClassSelect from './periods/PeriodClassSelect';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
@@ -959,6 +960,7 @@ function EmptyActionNotice({ message }: { message: string }): React.ReactElement
 }
 
 export default function App(): React.ReactElement {
+const [teacherPeriodAssignments, setTeacherPeriodAssignments] = useState<TeacherPeriodAssignment[]>([]);
   const [institution, setInstitution] = useState<Institution>(() => loadSavedInstitution());
   const [lockedSlots, setLockedSlots] = useState<TimetableSlot[]>(() => loadSavedLockedSlots());
   const [statusMessage, setStatusMessage] = useState<string>('');
@@ -2149,6 +2151,7 @@ export default function App(): React.ReactElement {
               )}
             </div>
           )}
+          <ActionTeacherAssignmentPanel teachers={draft.teachers} classes={draft.classes} subjects={draft.subjects} assignments={teacherPeriodAssignments} onChange={setTeacherPeriodAssignments} />
         </section>
 
         <section className="generator-section">
