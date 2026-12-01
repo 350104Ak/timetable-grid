@@ -36,7 +36,7 @@ const STORAGE_INSTITUTION_KEY = 'timetable_grid_institution_v1';
 const STORAGE_LOCKED_SLOTS_KEY = 'timetable_grid_locked_slots_v1';
 
 type ListTab = 'classes' | 'teachers' | 'subjects' | 'days' | 'periods';
-type ActionTab = 'classes' | 'teachers' | 'subjects' | 'days' | 'periods';
+type ActionTab = 'classes' | 'teachers' | 'subjects' | 'days' | 'periods' | 'assign';
 type ActionMode = 'add' | 'remove' | 'edit';
 type AdvancedTab = 'concessions' | 'blocking';
 type BlockingScope = 'teacher' | 'subject';
@@ -1939,6 +1939,7 @@ const [teacherPeriodAssignments, setTeacherPeriodAssignments] = useState<Teacher
     { id: 'subjects', label: `Subjects (${draft.subjects.length})` },
     { id: 'days', label: 'Days' },
     { id: 'periods', label: `Periods (${draft.config.periods.filter((p) => p.kind === 'teaching').length})` },
+    { id: 'assign', label: 'Assign Periods' },
   ];
 
   return (
@@ -2151,8 +2152,7 @@ const [teacherPeriodAssignments, setTeacherPeriodAssignments] = useState<Teacher
               )}
             </div>
           )}
-          <ActionTeacherAssignmentPanel teachers={draft.teachers} classes={draft.classes} subjects={draft.subjects} assignments={teacherPeriodAssignments} onChange={setTeacherPeriodAssignments} />
-        </section>
+          </section>
 
         <section className="generator-section">
           <div className="section-header-bar">
@@ -2178,7 +2178,17 @@ const [teacherPeriodAssignments, setTeacherPeriodAssignments] = useState<Teacher
             </div>
           </div>
 
-          {actionTab !== 'days' && (
+          {actionTab === 'assign' && (
+            <ActionTeacherAssignmentPanel
+              teachers={draft.teachers}
+              classes={draft.classes}
+              subjects={draft.subjects}
+              assignments={teacherPeriodAssignments}
+              onChange={setTeacherPeriodAssignments}
+            />
+          )}
+
+                  {actionTab !== 'days' && actionTab !== 'assign' && (
             <div className="mode-bar">
               <button
                 type="button"
