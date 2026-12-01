@@ -220,8 +220,8 @@ export const ActionTeacherAssignmentPanel: React.FC<Props> = ({
   const [classFilterInAllMode, setClassFilterInAllMode] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState<string>('');
 
-  // Staging area: checkboxes checked before clicking "Assign"
-  const [stagedSelection, setStagedSelection] = useState<Record<string, boolean>>({});
+  // Subjects staged to be added when clicking "Assign"
+  const [stagedToAdd, setStagedToAdd] = useState<Record<string, boolean>>({});
   const [statusMessage, setStatusMessage] = useState<string>('');
 
   const activeTeacherId = selectedTeacherId || teacherList[0]?.id || '';
@@ -352,28 +352,80 @@ export const ActionTeacherAssignmentPanel: React.FC<Props> = ({
     );
   }, [scopedSubjects, searchQuery]);
 
-  const toggleStagedSubject = (subId: string) => {
+  const isSubjectAssigned = (subId: string): boolean =>
+    Boolean(currentAssignment?.subjects?.[subId]?.selected);
+
+  const handleRemoveAssignedSubject = (subId: string) => {
+    if (!activeTeacherId || !currentAssignment) return;
+
+    const nextSubjectsMap: Record<string, SubjectPeriodSelection> = {
+      ...(currentAssignment.subjects ?? {}),
+    };
+    delete nextSubjectsMap[subId];
+
+    const otherAssignments = assignments.filter(
+      (a) =>
+        `${a.teacherId}::${a.scopeMode}::${
+          a.scopeMode === 'classwise' ? a.classId || '' : 'ALL'
+        }` !== assignmentKey
+    );
+
+    const hasAnyAssignedLeft = Object.values(nextSubjectsMap).some((v) => v?.selected);
+
+    const nextAllAssignments = hasAnyAssignedLeft
+      ? [
+          ...otherAssignments,
+          {
+            ...currentAssignment,
+            subjects: nextSubjectsMap,
+          },
+        ]
+      : otherAssignments;
+
+    onChange(nextAllAssignments);
+    if (onSave) {
+      onSave(nextAllAssignments);
+    }
+
+    setStagedToAdd((prev) => {
+      const copy = { ...prev };
+      delete copy[subId];
+      return copy;
+    });
+    setStatusMessage('Removed assigned subject.');
+  };
+
+  const handleRowActionClick = (subId: string) => {
     setStatusMessage('');
-    setStagedSelection((prev) => ({
+    if (isSubjectAssigned(subId)) {
+      handleRemoveAssignedSubject(subId);
+      return;
+    }
+    setStagedToAdd((prev) => ({
       ...prev,
       [subId]: !Boolean(prev[subId]),
     }));
   };
 
-  const allVisibleStaged = useMemo(
-    () =>
-      filteredSubjects.length > 0 &&
-      filteredSubjects.every((s) => Boolean(stagedSelection[s.id])),
-    [filteredSubjects, stagedSelection]
+  const unassignedVisibleSubjects = useMemo(
+    () => filteredSubjects.filter((s) => !isSubjectAssigned(s.id)),
+    [filteredSubjects, currentAssignment]
   );
 
-  const handleToggleSelectAllVisible = () => {
-    if (filteredSubjects.length === 0) return;
-    const shouldSelect = !allVisibleStaged;
+  const allUnassignedVisibleStaged = useMemo(
+    () =>
+      unassignedVisibleSubjects.length > 0 &&
+      unassignedVisibleSubjects.every((s) => Boolean(stagedToAdd[s.id])),
+    [unassignedVisibleSubjects, stagedToAdd]
+  );
+
+  const handleToggleSelectAllUnassigned = () => {
+    if (unassignedVisibleSubjects.length === 0) return;
+    const shouldSelect = !allUnassignedVisibleStaged;
     setStatusMessage('');
-    setStagedSelection((prev) => {
+    setStagedToAdd((prev) => {
       const next = { ...prev };
-      for (const sub of filteredSubjects) {
+      for (const sub of unassignedVisibleSubjects) {
         next[sub.id] = shouldSelect;
       }
       return next;
@@ -381,8 +433,11 @@ export const ActionTeacherAssignmentPanel: React.FC<Props> = ({
   };
 
   const stagedSubjectsList = useMemo(
-    () => scopedSubjects.filter((s) => Boolean(stagedSelection[s.id])),
-    [scopedSubjects, stagedSelection]
+    () =>
+      scopedSubjects.filter(
+        (s) => !isSubjectAssigned(s.id) && Boolean(stagedToAdd[s.id])
+      ),
+    [scopedSubjects, stagedToAdd, currentAssignment]
   );
 
   const stagedPeriodsSum = useMemo(
@@ -395,7 +450,7 @@ export const ActionTeacherAssignmentPanel: React.FC<Props> = ({
   );
 
   const handleClearArea = () => {
-    setStagedSelection({});
+    setStagedToAdd({});
     setSearchQuery('');
     setStatusMessage('');
   };
@@ -403,9 +458,12 @@ export const ActionTeacherAssignmentPanel: React.FC<Props> = ({
   const handleAssign = () => {
     if (!activeTeacherId) return;
 
-    const chosen = allMappedSubjects.filter((s) => Boolean(stagedSelection[s.id]));
+    const chosen = allMappedSubjects.filter(
+      (s) => !isSubjectAssigned(s.id) && Boolean(stagedToAdd[s.id])
+    );
+
     if (chosen.length === 0) {
-      setStatusMessage('Please select at least one subject to assign.');
+      setStatusMessage('Please add at least one subject before clicking Assign.');
       return;
     }
 
@@ -442,16 +500,14 @@ export const ActionTeacherAssignmentPanel: React.FC<Props> = ({
       onSave(nextAllAssignments);
     }
 
-    // Clear selection & search area after assigning
-    setStagedSelection({});
+    // Clear area after assigning
+    setStagedToAdd({});
     setSearchQuery('');
-    setStatusMessage(`Assigned ${chosen.length} subject(s) and saved.`);
+    setStatusMessage(`Assigned ${chosen.length} subject(s).`);
   };
 
-  const savedSelectedCount = useMemo(
-    () =>
-      scopedSubjects.filter((s) => Boolean(currentAssignment?.subjects?.[s.id]?.selected))
-        .length,
+  const assignedCountInScope = useMemo(
+    () => scopedSubjects.filter((s) => isSubjectAssigned(s.id)).length,
     [scopedSubjects, currentAssignment]
   );
 
@@ -484,10 +540,10 @@ export const ActionTeacherAssignmentPanel: React.FC<Props> = ({
             Assign Periods
           </div>
           <div style={{ fontSize: 12, color: '#64748b', marginTop: 2 }}>
-            Ready to assign: {stagedSubjectsList.length} subject
+            To add: {stagedSubjectsList.length} subject
             {stagedSubjectsList.length === 1 ? '' : 's'} · {stagedPeriodsSum} period
             {stagedPeriodsSum === 1 ? '' : 's'}
-            {savedSelectedCount > 0 ? ` · Assigned: ${savedSelectedCount}` : ''}
+            {assignedCountInScope > 0 ? ` · Assigned: ${assignedCountInScope}` : ''}
           </div>
         </div>
 
@@ -504,6 +560,7 @@ export const ActionTeacherAssignmentPanel: React.FC<Props> = ({
             value={activeTeacherId}
             onChange={(e) => {
               setSelectedTeacherId(e.target.value);
+              setStagedToAdd({});
               setStatusMessage('');
             }}
             style={{
@@ -535,7 +592,7 @@ export const ActionTeacherAssignmentPanel: React.FC<Props> = ({
             value={scopeMode}
             onChange={(e) => {
               setScopeMode(e.target.value as SubjectScopeMode);
-              setStagedSelection({});
+              setStagedToAdd({});
               setStatusMessage('');
             }}
             style={{
@@ -590,7 +647,7 @@ export const ActionTeacherAssignmentPanel: React.FC<Props> = ({
               value={activeClassId}
               onChange={(e) => {
                 setSelectedClassId(e.target.value);
-                setStagedSelection({});
+                setStagedToAdd({});
                 setStatusMessage('');
               }}
               style={{
@@ -638,7 +695,7 @@ export const ActionTeacherAssignmentPanel: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* Search & Selection Bar */}
+      {/* Search & Bulk Bar */}
       <div
         style={{
           display: 'flex',
@@ -671,25 +728,25 @@ export const ActionTeacherAssignmentPanel: React.FC<Props> = ({
         />
 
         <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
-          {filteredSubjects.length > 0 && (
+          {unassignedVisibleSubjects.length > 0 && (
             <button
               type="button"
-              onClick={handleToggleSelectAllVisible}
+              onClick={handleToggleSelectAllUnassigned}
               style={{
                 height: 32,
                 padding: '0 12px',
                 borderRadius: 7,
                 border: '1px solid #cbd5e1',
-                backgroundColor: allVisibleStaged ? '#0f172a' : '#f8fafc',
-                color: allVisibleStaged ? '#ffffff' : '#0f172a',
+                backgroundColor: allUnassignedVisibleStaged ? '#1d4ed8' : '#f8fafc',
+                color: allUnassignedVisibleStaged ? '#ffffff' : '#0f172a',
                 fontSize: 12,
                 fontWeight: 500,
                 cursor: 'pointer',
               }}
             >
-              {allVisibleStaged
-                ? `Deselect All (${filteredSubjects.length})`
-                : `Select All (${filteredSubjects.length})`}
+              {allUnassignedVisibleStaged
+                ? `Unstage All (${unassignedVisibleSubjects.length})`
+                : `Add All (${unassignedVisibleSubjects.length})`}
             </button>
           )}
 
@@ -737,7 +794,7 @@ export const ActionTeacherAssignmentPanel: React.FC<Props> = ({
           overflowY: 'auto',
           padding: '14px 18px',
           display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fill, minmax(275px, 1fr))',
+          gridTemplateColumns: 'repeat(auto-fill, minmax(290px, 1fr))',
           gap: 10,
         }}
       >
@@ -757,11 +814,53 @@ export const ActionTeacherAssignmentPanel: React.FC<Props> = ({
           </div>
         ) : (
           filteredSubjects.map((sub) => {
-            const isChecked = Boolean(stagedSelection[sub.id]);
-            const isAlreadyAssigned = Boolean(
-              currentAssignment?.subjects?.[sub.id]?.selected
-            );
+            const assigned = isSubjectAssigned(sub.id);
+            const isStaged = !assigned && Boolean(stagedToAdd[sub.id]);
             const periodsText = sub.actualPeriods || '0';
+
+            // Button color & text:
+            // Assigned subject -> "Remove" (Red tone)
+            // Unassigned subject -> "Add" (Blue tone; deeper blue when staged before Assign)
+            const actionLabel = assigned ? 'Remove' : isStaged ? 'Added' : 'Add';
+
+            const buttonStyle: React.CSSProperties = assigned
+              ? {
+                  height: 28,
+                  padding: '0 10px',
+                  borderRadius: 6,
+                  border: '1px solid #fca5a5',
+                  backgroundColor: '#dc2626',
+                  color: '#ffffff',
+                  fontSize: 12,
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                  flexShrink: 0,
+                }
+              : isStaged
+              ? {
+                  height: 28,
+                  padding: '0 10px',
+                  borderRadius: 6,
+                  border: '1px solid #1d4ed8',
+                  backgroundColor: '#1d4ed8',
+                  color: '#ffffff',
+                  fontSize: 12,
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                  flexShrink: 0,
+                }
+              : {
+                  height: 28,
+                  padding: '0 10px',
+                  borderRadius: 6,
+                  border: '1px solid #93c5fd',
+                  backgroundColor: '#eff6ff',
+                  color: '#1d4ed8',
+                  fontSize: 12,
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                  flexShrink: 0,
+                };
 
             return (
               <div
@@ -770,46 +869,50 @@ export const ActionTeacherAssignmentPanel: React.FC<Props> = ({
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'space-between',
-                  gap: 10,
+                  gap: 8,
                   padding: '9px 12px',
                   borderRadius: 9,
-                  border: isChecked ? '1px solid #0f172a' : '1px solid #e2e8f0',
-                  backgroundColor: isChecked ? '#f8fafc' : '#ffffff',
+                  border: assigned
+                    ? '1px solid #fecaca'
+                    : isStaged
+                    ? '1px solid #93c5fd'
+                    : '1px solid #e2e8f0',
+                  backgroundColor: assigned
+                    ? '#fff5f5'
+                    : isStaged
+                    ? '#f8fafc'
+                    : '#ffffff',
                 }}
               >
-                <label
+                <div
                   style={{
                     display: 'flex',
                     alignItems: 'center',
-                    gap: 9,
-                    cursor: 'pointer',
-                    fontSize: 13,
-                    fontWeight: isChecked ? 600 : 400,
-                    color: '#0f172a',
-                    margin: 0,
-                    flex: 1,
+                    gap: 8,
                     minWidth: 0,
+                    flex: 1,
                   }}
                 >
-                  <input
-                    type="checkbox"
-                    checked={isChecked}
-                    onChange={() => toggleStagedSubject(sub.id)}
-                    style={{
-                      width: 15,
-                      height: 15,
-                      cursor: 'pointer',
-                      accentColor: '#0f172a',
-                    }}
-                  />
+                  <button
+                    type="button"
+                    onClick={() => handleRowActionClick(sub.id)}
+                    style={buttonStyle}
+                  >
+                    {actionLabel}
+                  </button>
+
                   <span
+                    title={sub.label}
                     style={{
                       overflow: 'hidden',
                       textOverflow: 'ellipsis',
                       whiteSpace: 'nowrap',
+                      fontSize: 13,
+                      fontWeight: assigned || isStaged ? 600 : 400,
+                      color: '#0f172a',
                     }}
                   >
-                    <span title={sub.label}>{sub.label}</span>
+                    {sub.label}
                     {sub.classBadge && (
                       <span
                         style={{
@@ -822,20 +925,8 @@ export const ActionTeacherAssignmentPanel: React.FC<Props> = ({
                         · {sub.classBadge}
                       </span>
                     )}
-                    {isAlreadyAssigned && (
-                      <span
-                        style={{
-                          marginLeft: 6,
-                          fontSize: 11,
-                          color: '#15803d',
-                          fontWeight: 600,
-                        }}
-                      >
-                        (Assigned)
-                      </span>
-                    )}
                   </span>
-                </label>
+                </div>
 
                 {/* Read-only / non-editable periods/wk */}
                 <div
@@ -844,8 +935,8 @@ export const ActionTeacherAssignmentPanel: React.FC<Props> = ({
                     display: 'inline-flex',
                     alignItems: 'center',
                     justifyContent: 'center',
-                    minWidth: 68,
-                    height: 30,
+                    minWidth: 66,
+                    height: 28,
                     padding: '0 8px',
                     borderRadius: 6,
                     border: '1px solid #e2e8f0',
