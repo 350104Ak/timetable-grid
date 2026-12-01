@@ -23,9 +23,16 @@ interface OptionItem {
   code?: string;
   classId?: string | number;
   classIds?: Array<string | number>;
-  classes?: Array<string | number | { id?: string | number; name?: string; title?: string; label?: string; code?: string }>;
+  classes?: Array<
+    | string
+    | number
+    | { id?: string | number; name?: string; title?: string; label?: string; code?: string }
+  >;
   className?: string;
-  class?: string | number | { id?: string | number; name?: string; title?: string; label?: string; code?: string };
+  class?:
+    | string
+    | number
+    | { id?: string | number; name?: string; title?: string; label?: string; code?: string };
   periodsPerWeek?: number | string;
   periods?: number | string;
   weeklyPeriods?: number | string;
@@ -35,9 +42,12 @@ interface OptionItem {
 }
 
 interface Props {
+  institution?: unknown;
   teachers: OptionItem[];
   classes: OptionItem[];
   subjects: OptionItem[];
+  getSubjectPeriodsPerWeek?: (subjectId: string) => number | string | undefined;
+  getSubjectClassNames?: (subjectId: string) => string | string[] | undefined;
   assignments: TeacherPeriodAssignment[];
   onChange: (next: TeacherPeriodAssignment[]) => void;
 }
@@ -50,7 +60,10 @@ interface NormalizedClass {
   aliases: Set<string>;
 }
 
-const normalizeText = (val: unknown): string => String(val ?? '').trim().toLowerCase();
+const normalizeText = (val: unknown): string =>
+  String(val ?? '')
+    .trim()
+    .toLowerCase();
 
 const getId = (item: OptionItem, idx: number): string =>
   String(item?.id ?? item?.code ?? item?.name ?? idx);
@@ -168,6 +181,8 @@ export const ActionTeacherAssignmentPanel: React.FC<Props> = ({
   teachers,
   classes,
   subjects,
+  getSubjectPeriodsPerWeek,
+  getSubjectClassNames,
   assignments,
   onChange,
 }) => {
@@ -230,34 +245,104 @@ export const ActionTeacherAssignmentPanel: React.FC<Props> = ({
     [assignments, activeTeacherId, scopeMode, activeClassId]
   );
 
+  const allMappedSubjects = useMemo(() => {
+    return (subjects || []).map((s, i) => {
+      const id = getId(s, i);
+      const rawId = s?.id !== undefined && s?.id !== null ? String(s.id) : id;
+
+      const helperPeriods = getSubjectPeriodsPerWeek
+        ? getSubjectPeriodsPerWeek(rawId) ?? getSubjectPeriodsPerWeek(id)
+        : undefined;
+
+      const extractedFromHelper =
+        helperPeriods !== undefined &&
+        helperPeriods !== null &&
+        String(helperPeriods).trim() !== ''
+          ? String(helperPeriods).replace(/\D/g, '')
+          : '';
+
+      const defaultPeriods = extractedFromHelper || extractSubjectPeriods(s);
+
+      const helperClassRaw = getSubjectClassNames
+        ? getSubjectClassNames(rawId) ?? getSubjectClassNames(id)
+        : undefined;
+
+      const helperClassTokens: string[] = Array.isArray(helperClassRaw)
+        ? helperClassRaw.map((item) => normalizeText(item)).filter(Boolean)
+        : typeof helperClassRaw === 'string' && helperClassRaw.trim() !== ''
+        ? helperClassRaw
+            .split(/[,·/|]+/)
+            .map((part) => normalizeText(part))
+            .filter(Boolean)
+        : [];
+
+      const classBadgeFromHelper =
+        typeof helperClassRaw === 'string' && helperClassRaw.trim() !== ''
+          ? helperClassRaw.trim()
+          : Array.isArray(helperClassRaw)
+          ? helperClassRaw
+              .map((x) => String(x).trim())
+              .filter(Boolean)
+              .join(', ')
+          : '';
+
+      const classBadge = classBadgeFromHelper || findClassBadgeLabel(s, normalizedClasses);
+
+      return {
+        id,
+        label: getLabel(s, i),
+        defaultPeriods,
+        classBadge,
+        helperClassTokens,
+        rawSubject: s,
+      };
+    });
+  }, [subjects, getSubjectPeriodsPerWeek, getSubjectClassNames, normalizedClasses]);
+
+  const matchesClassItem = (
+    item: {
+      rawSubject: OptionItem;
+      helperClassTokens: string[];
+    },
+    targetClass: NormalizedClass | undefined
+  ): boolean => {
+    if (!targetClass) return true;
+    if (subjectBelongsToClass(item.rawSubject, targetClass)) return true;
+
+    for (const token of item.helperClassTokens) {
+      if (targetClass.aliases.has(token)) return true;
+      for (const alias of targetClass.aliases) {
+        if (
+          alias &&
+          (token === alias ||
+            token.includes(` ${alias}`) ||
+            token.startsWith(`${alias} `) ||
+            token.endsWith(` ${alias}`))
+        ) {
+          return true;
+        }
+      }
+    }
+    return false;
+  };
+
   const scopedSubjects = useMemo(() => {
-    const rawList = subjects || [];
-
-    const baseList =
-      scopeMode === 'classwise'
-        ? rawList.filter((s) => subjectBelongsToClass(s, activeClassObj))
-        : classFilterInAllMode === 'ALL'
-        ? rawList
-        : rawList.filter((s) => {
-            const target = normalizedClasses.find((c) => c.id === classFilterInAllMode);
-            return subjectBelongsToClass(s, target);
-          });
-
-    return baseList.map((s, i) => ({
-      id: getId(s, i),
-      label: getLabel(s, i),
-      defaultPeriods: extractSubjectPeriods(s),
-      classBadge: findClassBadgeLabel(s, normalizedClasses),
-    }));
-  }, [subjects, scopeMode, activeClassObj, classFilterInAllMode, normalizedClasses]);
+    if (scopeMode === 'classwise') {
+      return allMappedSubjects.filter((item) => matchesClassItem(item, activeClassObj));
+    }
+    if (classFilterInAllMode === 'ALL') {
+      return allMappedSubjects;
+    }
+    const target = normalizedClasses.find((c) => c.id === classFilterInAllMode);
+    return allMappedSubjects.filter((item) => matchesClassItem(item, target));
+  }, [allMappedSubjects, scopeMode, activeClassObj, classFilterInAllMode, normalizedClasses]);
 
   const filteredSubjects = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     if (!q) return scopedSubjects;
     return scopedSubjects.filter(
       (s) =>
-        s.label.toLowerCase().includes(q) ||
-        s.classBadge.toLowerCase().includes(q)
+        s.label.toLowerCase().includes(q) || s.classBadge.toLowerCase().includes(q)
     );
   }, [scopedSubjects, searchQuery]);
 
@@ -692,7 +777,13 @@ export const ActionTeacherAssignmentPanel: React.FC<Props> = ({
                       accentColor: '#0f172a',
                     }}
                   />
-                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  <span
+                    style={{
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
                     <span title={sub.label}>{sub.label}</span>
                     {sub.classBadge && (
                       <span

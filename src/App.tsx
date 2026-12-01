@@ -2180,9 +2180,12 @@ const [teacherPeriodAssignments, setTeacherPeriodAssignments] = useState<Teacher
 
           {actionTab === 'assign' && (
             <ActionTeacherAssignmentPanel
+              institution={institution}
               teachers={draft.teachers}
               classes={draft.classes}
               subjects={draft.subjects}
+              getSubjectPeriodsPerWeek={(subId) => getSubjectPeriodsPerWeek(institution, subId)}
+              getSubjectClassNames={(subId) => getSubjectClassNames(institution, subId)}
               assignments={teacherPeriodAssignments}
               onChange={setTeacherPeriodAssignments}
             />
