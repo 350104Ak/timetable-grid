@@ -15,6 +15,13 @@ import type {
   TimetableSlot,
 } from './types/timetable';
 import { useTimetableSolver } from './hooks/useTimetableSolver';
+import {
+  downloadColorCodedTimetableExcel,
+  exportTimetableToPdfView,
+  type ExportClassTimetable,
+  type ExportSlot,
+  type ExportTimetablePayload,
+} from './professionalTimetableExport';
 
 type WorkingDay = Institution['config']['workingDays'][number];
 type BlockSizeValue = LessonAllocation['blockSize'];
@@ -1310,6 +1317,100 @@ export default function App(): React.ReactElement {
     solver.start({ institution, lockedSlots });
   };
 
+  const buildExportPayloadFromSolver = (): ExportTimetablePayload | null => {
+    const rawSlots = solver.result?.slots ?? [];
+    if (!rawSlots.length) {
+      triggerShake('Please click Generate first to create a timetable before exporting.');
+      return null;
+    }
+
+    const classMap = new Map(institution.classes.map((c) => [c.id, c]));
+    const subjectMap = new Map(institution.subjects.map((s) => [s.id, s]));
+    const teacherMap = new Map(institution.teachers.map((t) => [t.id, t]));
+
+    const periods = institution.config.periods.map((p, idx) => ({
+      id: String(idx),
+      label: p.kind === 'break' ? 'Break' : p.label,
+      timeRange:
+        p.startTime && p.endTime ? `${p.startTime} - ${p.endTime}` : undefined,
+    }));
+
+    const classes: ExportClassTimetable[] = institution.classes.map((cls) => {
+      const grid: Record<string, Record<string, ExportSlot | null>> = {};
+      for (const day of institution.config.workingDays) {
+        grid[day] = {};
+        for (let pIdx = 0; pIdx < institution.config.periods.length; pIdx++) {
+          const periodDef = institution.config.periods[pIdx];
+          if (periodDef?.kind === 'break') {
+            grid[day][String(pIdx)] = { subject: 'Break', teacher: '' };
+          } else {
+            grid[day][String(pIdx)] = null;
+          }
+        }
+      }
+      return {
+        classId: cls.id,
+        className: cls.name,
+        academicYear: '2025-26',
+        grid,
+      };
+    });
+
+    const classLookup = new Map(classes.map((c) => [c.classId, c]));
+
+    for (const slot of rawSlots) {
+      const { day, periodIndex } = getSlotDayAndPeriod(
+        slot,
+        institution.config.workingDays,
+        institution.config.periods,
+      );
+      if (!day || periodIndex < 0) continue;
+
+      const sRecord = slot as unknown as {
+        classId?: string;
+        subjectId?: string;
+        teacherId?: string;
+      };
+
+      const targetClass = sRecord.classId ? classLookup.get(sRecord.classId) : undefined;
+      if (!targetClass) continue;
+
+      const subjName =
+        (sRecord.subjectId && subjectMap.get(sRecord.subjectId)?.name) ||
+        (sRecord.subjectId && subjectMap.get(sRecord.subjectId)?.code) ||
+        'Subject';
+
+      const tchrName =
+        (sRecord.teacherId && teacherMap.get(sRecord.teacherId)?.name) ||
+        '';
+
+      targetClass.grid[day][String(periodIndex)] = {
+        subject: subjName,
+        teacher: tchrName,
+      };
+    }
+
+    return {
+      institutionTitle: institution.name || 'Timetable',
+      academicYear: '2025-26',
+      generatedDate: new Date().toLocaleDateString(),
+      days: institution.config.workingDays,
+      periods,
+      classes,
+    };
+  };
+
+  const handleExportColorExcel = async (): Promise<void> => {
+    const payload = buildExportPayloadFromSolver();
+    if (!payload) return;
+    await downloadColorCodedTimetableExcel(payload, 'Timetable_Color_Coded.xlsx');
+  };
+
+  const handleExportColorPdf = (): void => {
+    const payload = buildExportPayloadFromSolver();
+    if (!payload) return;
+    exportTimetableToPdfView(payload);
+  };
   const handleSaveDraft = (): void => {
     if (!hasDraftChanges) {
       setValidationError('');
@@ -1995,6 +2096,36 @@ export default function App(): React.ReactElement {
               >
                 Reset
               </button>
+              {solver.isRunning ? (
+                <button type="button" onClick={solver.cancel} className="btn-remove-item">
+                  Stop
+                </button>
+              ) : (
+                <button type="button" onClick={handleGenerate} className="btn-generate">
+                  Generate
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleExportColorExcel}
+                className="btn-tab"
+              >
+                Export Excel
+              </button>
+              <button
+                type="button"
+                onClick={handleExportColorPdf}
+                className="btn-tab"
+              >
+                Export PDF
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmResetOpen(true)}
+                className="btn-tab"
+              >
+                Reset
+              </button>
             </div>
           </div>
         </header>
@@ -2031,7 +2162,6 @@ export default function App(): React.ReactElement {
             {validationError}
           </div>
         )}
-
         {statusMessage && !validationError && (
           <div className="alert-info">{statusMessage}</div>
         )}
