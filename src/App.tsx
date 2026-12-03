@@ -2091,22 +2091,6 @@ export default function App(): React.ReactElement {
               )}
               <button
                 type="button"
-                onClick={() => setConfirmResetOpen(true)}
-                className="btn-tab"
-              >
-                Reset
-              </button>
-              {solver.isRunning ? (
-                <button type="button" onClick={solver.cancel} className="btn-remove-item">
-                  Stop
-                </button>
-              ) : (
-                <button type="button" onClick={handleGenerate} className="btn-generate">
-                  Generate
-                </button>
-              )}
-              <button
-                type="button"
                 onClick={handleExportColorExcel}
                 className="btn-tab"
               >
