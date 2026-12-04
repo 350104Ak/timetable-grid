@@ -2220,14 +2220,69 @@ const triggerShake = (msg: string): void => {
           </div>
         )}
 
-        {validationError && (
-          <div
-            role="alert"
-            className={`alert-error ${shakeValidation ? 'shake-alert' : ''}`}
-          >
-            {validationError}
-          </div>
-        )}
+        {validationError && (() => {
+          const [showDetails, setShowDetails] = useState<boolean>(false);
+          return (
+            <div
+              role="alert"
+              className={`alert-error ${shakeValidation ? 'shake-alert' : ''}`}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap' }}>
+                <span>{validationError}</span>
+                <button
+                  type="button"
+                  onClick={() => setShowDetails((prev) => !prev)}
+                  style={{
+                    padding: '4px 10px',
+                    fontSize: '12px',
+                    fontWeight: 600,
+                    borderRadius: '6px',
+                    border: '1px solid currentColor',
+                    background: 'transparent',
+                    cursor: 'pointer',
+                  }}
+                >
+                  {showDetails ? 'Hide Details' : 'View Details'}
+                </button>
+              </div>
+
+              {showDetails && (
+                <div
+                  style={{
+                    marginTop: '10px',
+                    paddingTop: '10px',
+                    borderTop: '1px solid rgba(0, 0, 0, 0.14)',
+                    fontSize: '13px',
+                    lineHeight: 1.55,
+                  }}
+                >
+                  <div>
+                    <strong>Possible Causes (Subject / Teacher / Period / Constraint):</strong>
+                  </div>
+                  <ul style={{ margin: '6px 0 10px 18px', padding: 0 }}>
+                    <li>
+                      <strong>Subjects &amp; Periods:</strong> Total assigned subject periods for a class may exceed available teaching periods, or subjects may lack valid period/teacher mapping.
+                    </li>
+                    <li>
+                      <strong>Teachers &amp; Workload:</strong> A teacher may have overlapping slot requirements or exceed daily, weekly, or consecutive period limits.
+                    </li>
+                    <li>
+                      <strong>Periods &amp; Constraints:</strong> Concessions, blocked slots, or locked slots may leave too few valid slots to place all required periods.
+                    </li>
+                  </ul>
+                  <div>
+                    <strong>What to Do Next:</strong>
+                  </div>
+                  <ol style={{ margin: '6px 0 0 18px', padding: 0 }}>
+                    <li>Check <strong>Classes</strong>, <strong>Teachers</strong>, <strong>Subjects</strong>, <strong>Days</strong>, <strong>Periods</strong>, and <strong>Assign Periods</strong>.</li>
+                    <li>Loosen strict <strong>Concessions</strong>, <strong>Blocking</strong> rules, or conflicting <strong>Locked Slots</strong>.</li>
+                    <li>Click <strong>Save</strong> and then click <strong>Generate</strong> again.</li>
+                  </ol>
+                </div>
+              )}
+            </div>
+          );
+        })()}
         {solver.isRunning && !validationError && (
           <div className="alert-info" role="status">
             Generating timetable...
