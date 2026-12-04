@@ -3635,11 +3635,50 @@ const triggerShake = (msg: string): void => {
                               value={activeConcessionTeacher.maxPeriodsPerWeek}
                               onChange={(e) => {
                                 const val = clampLimit(e.target.value, 0, 80, 30);
+                                const targetIds =
+                                  selectedConcessionTeacherIds.length > 0
+                                    ? selectedConcessionTeacherIds
+                                    : activeConcessionTeacher
+                                      ? [activeConcessionTeacher.id]
+                                      : [];
                                 stageDraft((prev) => ({
                                   ...prev,
                                   teachers: prev.teachers.map((item) =>
-                                    item.id === activeConcessionTeacher.id
+                                    targetIds.includes(item.id)
                                       ? { ...item, maxPeriodsPerWeek: val }
+                                      : item,
+                                  ),
+                                }));
+                              }}
+                              className="field-input"
+                            />
+                          </label>
+
+                          <label className="concession-field-box">
+                            <span>Max Continuous (Consecutive Limit)</span>
+                            <input
+                              type="number"
+                              min={1}
+                              max={10}
+                              value={activeConcessionTeacher.maxConsecutivePeriods}
+                              onChange={(e) => {
+                                const val = clampLimit(
+                                  e.target.value,
+                                  1,
+                                  10,
+                                  DEFAULT_MAX_CONSECUTIVE,
+                                );
+                                const targetIds =
+                                  selectedConcessionTeacherIds.length > 0
+                                    ? selectedConcessionTeacherIds
+                                    : activeConcessionTeacher
+                                      ? [activeConcessionTeacher.id]
+                                      : [];
+                                stageDraft((prev) => ({
+                                  ...prev,
+                                  teachers: prev.teachers.map((item) =>
+                                    targetIds.includes(item.id)
+                                      ? { ...item, maxConsecutivePeriods: val }
                                       : item,
                                   ),
                                 }));
