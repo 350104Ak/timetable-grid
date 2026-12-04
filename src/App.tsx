@@ -2281,7 +2281,6 @@ const triggerShake = (msg: string): void => {
             )}
           </div>
         )}
-        })()}
         {solver.isRunning && !validationError && (
           <div className="alert-info" role="status">
             Generating timetable...
