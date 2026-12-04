@@ -1389,16 +1389,81 @@ const triggerShake = (msg: string): void => {
       const exactSolutions: string[] = [];
       const issues: string[] = [];
 
-      const classesList = Array.isArray((inst as any)?.classes) ? (inst as any).classes : [];
-      const teachersList = Array.isArray((inst as any)?.teachers) ? (inst as any).teachers : [];
-      const subjectsList = Array.isArray((inst as any)?.subjects) ? (inst as any).subjects : [];
-      const daysList = Array.isArray((inst as any)?.days) ? (inst as any).days : [];
-      const periodsList = Array.isArray((inst as any)?.periods) ? (inst as any).periods : [];
+      const anyInst = (inst || institution) as any;
+      const classesList = Array.isArray(anyInst?.classes) ? anyInst.classes : [];
+      const teachersList = Array.isArray(anyInst?.teachers) ? anyInst.teachers : [];
+      const subjectsList = Array.isArray(anyInst?.subjects) ? anyInst.subjects : [];
+      const workingDaysList = Array.isArray(anyInst?.config?.workingDays)
+        ? anyInst.config.workingDays
+        : Array.isArray(anyInst?.days)
+          ? anyInst.days
+          : [];
+      const allPeriodsList = Array.isArray(anyInst?.config?.periods)
+        ? anyInst.config.periods
+        : Array.isArray(anyInst?.periods)
+          ? anyInst.periods
+          : [];
 
-      const totalDays = daysList.length || 6;
-      const totalPeriods = periodsList.length || 0;
-      const maxSlotsPerClass = totalDays * totalPeriods;
+      const teachingPeriodsList = allPeriodsList.filter(
+        (p: any) => p?.kind !== 'break',
+      );
+      const totalDays = workingDaysList.length || 6;
+      const teachingPeriodsCount =
+        teachingPeriodsList.length || allPeriodsList.length || 0;
+      const totalWeeklyTeachingSlots = totalDays * teachingPeriodsCount;
 
+      const getDayLabel = (dayVal: any): string => {
+        if (dayVal === undefined || dayVal === null) return 'Unknown Day';
+        if (typeof dayVal === 'number' && workingDaysList[dayVal] !== undefined) {
+          const d = workingDaysList[dayVal];
+          return typeof d === 'string'
+            ? d
+            : d?.name || d?.label || d?.code || `Day ${dayVal + 1}`;
+        }
+        const found = workingDaysList.find(
+          (d: any) =>
+            d === dayVal ||
+            d?.id === dayVal ||
+            d?.name === dayVal ||
+            d?.code === dayVal,
+        );
+        if (found) {
+          return typeof found === 'string'
+            ? found
+            : found?.name || found?.label || found?.code || String(found);
+        }
+        return String(dayVal);
+      };
+
+      const getPeriodLabel = (periodVal: any): string => {
+        if (periodVal === undefined || periodVal === null) return 'Unknown Period';
+        if (typeof periodVal === 'number' && allPeriodsList[periodVal] !== undefined) {
+          const p = allPeriodsList[periodVal];
+          return p?.label || p?.name || `Period ${periodVal + 1}`;
+        }
+        const found = allPeriodsList.find(
+          (p: any) =>
+            p === periodVal ||
+            p?.id === periodVal ||
+            p?.name === periodVal ||
+            p?.label === periodVal,
+        );
+        if (found) {
+          return found?.label || found?.name || String(found);
+        }
+        return `Period ${periodVal}`;
+      };
+
+      // Collect any explicit blocked/disabled slot entries across institution
+      const globalBlockedSlots: any[] = [
+        ...(Array.isArray(anyInst?.disabledSlots) ? anyInst.disabledSlots : []),
+        ...(Array.isArray(anyInst?.blockedSlots) ? anyInst.blockedSlots : []),
+        ...(Array.isArray(anyInst?.config?.disabledSlots)
+          ? anyInst.config.disabledSlots
+          : []),
+      ];
+
+      // 1. Check class assigned teaching periods vs available teaching slots
       for (const cls of classesList) {
         const clsId = cls?.id;
         const clsName = cls?.name || cls?.code || String(clsId || 'Class');
@@ -1409,35 +1474,64 @@ const triggerShake = (msg: string): void => {
         );
         const assignedPeriods = clsSubjects.reduce(
           (sum: number, s: any) =>
-            sum + (Number(s?.periodsPerWeek ?? s?.weeklyPeriods ?? s?.periods ?? 0) || 0),
+            sum +
+            (Number(s?.periodsPerWeek ?? s?.weeklyPeriods ?? s?.periods ?? 0) ||
+              0),
           0,
         );
         const lockedForClass = Array.isArray(locks)
           ? locks.filter((l: any) => l?.classId === clsId).length
           : 0;
 
-        if (maxSlotsPerClass > 0 && assignedPeriods > maxSlotsPerClass) {
-          const diff = assignedPeriods - maxSlotsPerClass;
+        const clsBlocked = globalBlockedSlots.filter(
+          (slot: any) =>
+            !slot?.teacherId && (!slot?.classId || slot?.classId === clsId),
+        );
+        const availableClassSlots = Math.max(
+          0,
+          totalWeeklyTeachingSlots - clsBlocked.length,
+        );
+
+        if (totalWeeklyTeachingSlots > 0 && assignedPeriods > availableClassSlots) {
+          const diff = assignedPeriods - availableClassSlots;
           issues.push(
-            `Class "${clsName}" has ${assignedPeriods} assigned periods/week, exceeding ${maxSlotsPerClass} weekly slots (${totalDays} days × ${totalPeriods} periods) by ${diff}.`,
+            `Class "${clsName}" needs ${assignedPeriods} periods/week, but only ${availableClassSlots} teaching slots are open (${totalDays} days × ${teachingPeriodsCount} teaching periods minus ${clsBlocked.length} blocked slots) — short by ${diff}.`,
           );
           exactSolutions.push(
-            `Reduce "${clsName}" subject periods by at least ${diff} (to ${maxSlotsPerClass} or fewer), or increase Days / Periods.`,
+            `Reduce "${clsName}" subject periods by at least ${diff}, unblock ${diff} slot(s), or add teaching periods/working days.`,
           );
-        } else if (maxSlotsPerClass > 0 && assignedPeriods + lockedForClass > maxSlotsPerClass) {
+        } else if (
+          totalWeeklyTeachingSlots > 0 &&
+          assignedPeriods + lockedForClass > availableClassSlots
+        ) {
           issues.push(
-            `Class "${clsName}" has ${assignedPeriods} assigned periods + ${lockedForClass} locked slots, exceeding ${maxSlotsPerClass} weekly slots.`,
+            `Class "${clsName}" has ${assignedPeriods} assigned periods + ${lockedForClass} locked slots, which exceeds ${availableClassSlots} open teaching slots.`,
           );
           exactSolutions.push(
-            `Unlock/remove conflicting locked slots for "${clsName}" or reduce its assigned periods.`,
+            `Remove conflicting locked slots or free up slots for "${clsName}".`,
           );
         }
       }
 
+      // 2. Check each teacher's load against disabled days/periods, Max/Week, Max/Day & Max Continuous
       for (const tch of teachersList) {
         const tchId = tch?.id;
         const tchName = tch?.name || tch?.code || String(tchId || 'Teacher');
-        const maxWeek = Number(tch?.maxPeriodsPerWeek ?? tch?.maxPerWeek ?? 0);
+        const maxWeek = Number(
+          tch?.maxPeriodsPerWeek ?? tch?.maxPerWeek ?? tch?.concessions?.maxPerWeek ?? 0,
+        );
+        const maxDay = Number(
+          tch?.maxPeriodsPerDay ??
+            tch?.maxPerDay ??
+            tch?.concessions?.maxPerDay ??
+            teachingPeriodsCount,
+        );
+        const maxConsec = Number(
+          tch?.maxConsecutivePeriods ??
+            tch?.maxContinuous ??
+            tch?.concessions?.maxContinuous ??
+            teachingPeriodsCount,
+        );
 
         const tchSubjects = subjectsList.filter(
           (s: any) =>
@@ -1446,21 +1540,97 @@ const triggerShake = (msg: string): void => {
         );
         const tchPeriods = tchSubjects.reduce(
           (sum: number, s: any) =>
-            sum + (Number(s?.periodsPerWeek ?? s?.weeklyPeriods ?? s?.periods ?? 0) || 0),
+            sum +
+            (Number(s?.periodsPerWeek ?? s?.weeklyPeriods ?? s?.periods ?? 0) ||
+              0),
           0,
         );
 
-        if (maxWeek > 0 && tchPeriods > maxWeek) {
-          const diff = tchPeriods - maxWeek;
+        const disabledDayIndices: any[] = Array.isArray(tch?.disabledDays)
+          ? tch.disabledDays
+          : Array.isArray(tch?.concessions?.disabledDays)
+            ? tch.concessions.disabledDays
+            : [];
+
+        const teacherSpecificBlocks: any[] = [
+          ...globalBlockedSlots.filter((slot: any) => slot?.teacherId === tchId),
+          ...(Array.isArray(tch?.disabledSlots) ? tch.disabledSlots : []),
+          ...(Array.isArray(tch?.blockedSlots) ? tch.blockedSlots : []),
+          ...(Array.isArray(tch?.unavailableSlots) ? tch.unavailableSlots : []),
+          ...(Array.isArray(tch?.concessions?.disabledSlots)
+            ? tch.concessions.disabledSlots
+            : []),
+        ];
+
+        const offLabels: string[] = [];
+        for (const d of disabledDayIndices) {
+          offLabels.push(`${getDayLabel(d)} (Day Off)`);
+        }
+        for (const sl of teacherSpecificBlocks) {
+          const dLabel =
+            sl?.dayIndex !== undefined || sl?.day !== undefined || sl?.dayId !== undefined
+              ? getDayLabel(sl?.dayIndex ?? sl?.day ?? sl?.dayId)
+              : 'All Days';
+          const pLabel =
+            sl?.periodIndex !== undefined ||
+            sl?.period !== undefined ||
+            sl?.periodId !== undefined
+              ? getPeriodLabel(sl?.periodIndex ?? sl?.period ?? sl?.periodId)
+              : 'All Periods';
+          offLabels.push(`${dLabel} · ${pLabel} Off`);
+        }
+
+        const activeDays = Math.max(0, totalDays - disabledDayIndices.length);
+        const rawOpenSlots = Math.max(
+          0,
+          activeDays * teachingPeriodsCount - teacherSpecificBlocks.length,
+        );
+        const maxPossibleByDay =
+          maxDay > 0 ? Math.min(rawOpenSlots, activeDays * maxDay) : rawOpenSlots;
+        const maxPossibleSlots =
+          maxWeek > 0 ? Math.min(maxPossibleByDay, maxWeek) : maxPossibleByDay;
+
+        if (tchPeriods > maxPossibleSlots) {
+          const shortfall = tchPeriods - maxPossibleSlots;
+          const offText =
+            offLabels.length > 0
+              ? `Disabled slots: ${offLabels.slice(0, 5).join(', ')}${offLabels.length > 5 ? ` (+${offLabels.length - 5} more)` : ''}.`
+              : `Limits: Max/Week=${maxWeek || 'None'}, Max/Day=${maxDay || 'None'}.`;
+
           issues.push(
-            `Teacher "${tchName}" has ${tchPeriods} assigned periods/week, exceeding Max/Week (${maxWeek}) by ${diff}.`,
+            `Teacher "${tchName}" requires ${tchPeriods} periods/week, but can take at most ${maxPossibleSlots} (${offText} Short by ${shortfall}).`,
+          );
+
+          if (offLabels.length > 0) {
+            exactSolutions.push(
+              `In Concessions for "${tchName}", re-enable at least ${shortfall} off slot(s) (${offLabels.slice(0, 3).join(', ')}) or raise Max/Week to at least ${tchPeriods}.`,
+            );
+          } else if (maxWeek > 0 && tchPeriods > maxWeek) {
+            exactSolutions.push(
+              `Increase "${tchName}" Max/Week from ${maxWeek} to at least ${tchPeriods} in Concessions, or reassign ${shortfall} period(s) to another teacher.`,
+            );
+          } else {
+            exactSolutions.push(
+              `Increase "${tchName}" Max/Day (currently ${maxDay}) or Max/Week (currently ${maxWeek || 'unset'}), or move ${shortfall} period(s) to another teacher.`,
+            );
+          }
+        }
+
+        if (
+          maxConsec === 1 &&
+          activeDays > 0 &&
+          tchPeriods > Math.ceil(teachingPeriodsCount / 2) * activeDays
+        ) {
+          issues.push(
+            `Teacher "${tchName}" has Max Continuous = 1 with ${tchPeriods} weekly periods across ${activeDays} active day(s), leaving too few non-adjacent slots.`,
           );
           exactSolutions.push(
-            `Set "${tchName}" Max/Week to at least ${tchPeriods} in Concessions, reassign ${diff} period(s) to another teacher, or lower subject periods.`,
+            `Raise "${tchName}" Max Continuous from 1 to 2 or 3 in Concessions.`,
           );
         }
       }
 
+      // 3. Check subjects with periods > 0 but missing teacher
       for (const sub of subjectsList) {
         const periodsCount = Number(
           sub?.periodsPerWeek ?? sub?.weeklyPeriods ?? sub?.periods ?? 0,
@@ -1475,18 +1645,98 @@ const triggerShake = (msg: string): void => {
             `Subject "${subName}" has ${periodsCount} period(s)/week assigned, but no teacher is mapped.`,
           );
           exactSolutions.push(
-            `Assign a teacher to "${subName}" in Assign Periods / Subjects (or set its periods to 0).`,
+            `Map a teacher to "${subName}" in Assign Periods / Subjects (or set its periods to 0).`,
           );
         }
       }
 
+      // 4. Check locked slots for teacher or class double-booking
+      if (Array.isArray(locks) && locks.length > 0) {
+        const seenTeacherSlot = new Set<string>();
+        const seenClassSlot = new Set<string>();
+
+        for (const lk of locks as any[]) {
+          const slotKey = `${lk?.dayIndex ?? lk?.dayId ?? lk?.day ?? ''}_${lk?.periodIndex ?? lk?.periodId ?? lk?.period ?? ''}`;
+          const dLabel = getDayLabel(lk?.dayIndex ?? lk?.dayId ?? lk?.day);
+          const pLabel = getPeriodLabel(
+            lk?.periodIndex ?? lk?.periodId ?? lk?.period,
+          );
+
+          if (lk?.teacherId) {
+            const tKey = `${lk.teacherId}__${slotKey}`;
+            if (seenTeacherSlot.has(tKey)) {
+              const tObj = teachersList.find((t: any) => t?.id === lk.teacherId);
+              const tName = tObj?.name || tObj?.code || lk.teacherId;
+              issues.push(
+                `Locked slot conflict: Teacher "${tName}" is locked in multiple entries at ${dLabel} · ${pLabel}.`,
+              );
+              exactSolutions.push(
+                `Remove duplicate locked slot for "${tName}" at ${dLabel} · ${pLabel}.`,
+              );
+            } else {
+              seenTeacherSlot.add(tKey);
+            }
+          }
+
+          if (lk?.classId) {
+            const cKey = `${lk.classId}__${slotKey}`;
+            if (seenClassSlot.has(cKey)) {
+              const cObj = classesList.find((c: any) => c?.id === lk.classId);
+              const cName = cObj?.name || cObj?.code || lk.classId;
+              issues.push(
+                `Locked slot conflict: Class "${cName}" has multiple locked entries at ${dLabel} · ${pLabel}.`,
+              );
+              exactSolutions.push(
+                `Remove duplicate locked slot for class "${cName}" at ${dLabel} · ${pLabel}.`,
+              );
+            } else {
+              seenClassSlot.add(cKey);
+            }
+          }
+        }
+      }
+
+      // 5. Fallback when no single weekly limit is exceeded, pinpointing combined constraints
       if (issues.length === 0) {
-        issues.push(rawReason);
-        exactSolutions.push(
-          'Check Max/Day, Max Continuous limit, disabled days/periods, or locked slots that restrict valid combinations without exceeding weekly counts.',
+        const constrainedTeachers = teachersList
+          .filter((t: any) => {
+            const mc = Number(
+              t?.maxConsecutivePeriods ??
+                t?.maxContinuous ??
+                t?.concessions?.maxContinuous ??
+                99,
+            );
+            const md = Number(
+              t?.maxPeriodsPerDay ??
+                t?.maxPerDay ??
+                t?.concessions?.maxPerDay ??
+                99,
+            );
+            const hasDisabled =
+              (Array.isArray(t?.disabledDays) && t.disabledDays.length > 0) ||
+              (Array.isArray(t?.disabledSlots) && t.disabledSlots.length > 0) ||
+              (Array.isArray(t?.concessions?.disabledSlots) &&
+                t.concessions.disabledSlots.length > 0);
+            return mc <= 2 || md <= 4 || hasDisabled;
+          })
+          .map((t: any) => t?.name || t?.code || t?.id)
+          .filter(Boolean);
+
+        const teacherHint =
+          constrainedTeachers.length > 0
+            ? ` Teachers with tight limits or off-slots include: ${constrainedTeachers.slice(0, 6).join(', ')}.`
+            : '';
+
+        issues.push(
+          `${rawReason} — Weekly period totals fit, so a combined daily/consecutive limit, disabled period/day, or locked-slot clash is blocking placement.${teacherHint}`,
         );
         exactSolutions.push(
-          'Relax the strictest constraint in Concessions / Blocking / Locked Slots, click Save, and click Generate again.',
+          constrainedTeachers.length > 0
+            ? `Review Concessions & Off-slots for ${constrainedTeachers.slice(0, 4).join(', ')} — raise Max Continuous (e.g., to 3) or Max/Day, or re-enable a blocked period.`
+            : 'Raise Max Continuous (e.g., to 3) or Max/Day in Concessions, and check for any disabled periods/days or locked slots.',
+        );
+        exactSolutions.push(
+          'Click Save and then click Generate again to verify the updated constraints.',
         );
       }
 
