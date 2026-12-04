@@ -1301,41 +1301,6 @@ export default function App(): React.ReactElement {
 
     if (solver.isRunning) {
       setStatusMessage('');
-      triggerShake('Timetable generation is already in progress.');
-      return;
-    }
-
-    const targetInstitution = institution;
-
-    if (hasDraftChanges) {
-      setStatusMessage('');
-      triggerShake('Click Save before generating to apply draft changes.');
-      return;
-    }
-
-    if (targetInstitution.config.periods.length === 0 || teachingPeriodsCount === 0) {
-      setStatusMessage('');
-      triggerShake('Add at least one teaching period in Actions -> Periods and click Save before generating.');
-      return;
-    }
-    if (targetInstitution.classes.length === 0) {
-      setStatusMessage('');
-      triggerShake('Add at least one class and click Save before generating.');
-      return;
-    }
-    if (targetInstitution.teachers.length === 0) {
-      setStatusMessage('');
-      triggerShake('Add at least one teacher and click Save before generating.');
-      return;
-    }
-    if (targetInstitution.subjects.length === 0) {
-      setStatusMessage('');
-      triggerShake('Add at least one subject and click Save before generating.');
-      return;
-    }
-
-    if (solver.isRunning) {
-      setStatusMessage('');
       triggerShake('Generation Status (Solver Engine): Timetable generation is already in progress.');
       return;
     }
@@ -1373,18 +1338,21 @@ export default function App(): React.ReactElement {
     setStatusMessage('');
 
     try {
-      const startResult = solver.start({ institution: targetInstitution, lockedSlots }) as unknown;
-      if (startResult && typeof (startResult as Promise<unknown>).then === 'function') {
-        await (startResult as Promise<unknown>);
-      }
+      solver.start({ institution: targetInstitution, lockedSlots });
     } catch (err) {
       setStatusMessage('');
-      const reason = err instanceof Error && err.message ? err.message : 'Unexpected failure while running the solver.';
+      const reason =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Unexpected failure while running the solver.';
       triggerShake(`Generation Error (Solver Engine): ${reason}`);
     }
   } catch (err) {
     setStatusMessage('');
-    const reason = err instanceof Error && err.message ? err.message : 'Unable to start timetable generation.';
+    const reason =
+      err instanceof Error && err.message
+        ? err.message
+        : 'Unable to start timetable generation.';
     triggerShake(`Generation Error (Timetable Generator): ${reason}`);
   }
 };
