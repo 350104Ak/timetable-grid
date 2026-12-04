@@ -1005,6 +1005,9 @@ export default function App(): React.ReactElement {
   const [actionTab, setActionTab] = useState<ActionTab>('classes');
   const [actionMode, setActionMode] = useState<ActionMode>('add');
   const [advancedTab, setAdvancedTab] = useState<AdvancedTab>('concessions');
+  const [selectedConcessionTeacherIds, setSelectedConcessionTeacherIds] = useState<string[]>(
+    () => (draft.teachers[0] ? [draft.teachers[0].id] : []),
+  );
 
   const [concessionEditOpen, setConcessionEditOpen] = useState<boolean>(false);
   const [concessionTeacherId, setConcessionTeacherId] = useState<string>('');
@@ -1292,30 +1295,58 @@ export default function App(): React.ReactElement {
   };
 
   const handleGenerate = (): void => {
+  try {
     setValidationError('');
-    if (hasDraftChanges) {
+    setStatusMessage('');
+
+    if (solver.isRunning) {
+      setStatusMessage('');
+      triggerShake('Timetable generation is already in progress.');
+      return;
+    }
+
+    const targetInstitution =
+      typeof getEffectiveInstitution === 'function'
+        ? getEffectiveInstitution()
+        : institution;
+
+    if (hasDraftChanges && typeof getEffectiveInstitution !== 'function') {
+      setStatusMessage('');
       triggerShake('Click Save before generating to apply draft changes.');
       return;
     }
-    if (institution.config.periods.length === 0 || teachingPeriodsCount === 0) {
+
+    if (targetInstitution.config.periods.length === 0 || teachingPeriodsCount === 0) {
+      setStatusMessage('');
       triggerShake('Add at least one teaching period in Actions -> Periods and click Save before generating.');
       return;
     }
-    if (institution.classes.length === 0) {
+    if (targetInstitution.classes.length === 0) {
+      setStatusMessage('');
       triggerShake('Add at least one class and click Save before generating.');
       return;
     }
-    if (institution.teachers.length === 0) {
+    if (targetInstitution.teachers.length === 0) {
+      setStatusMessage('');
       triggerShake('Add at least one teacher and click Save before generating.');
       return;
     }
-    if (institution.subjects.length === 0) {
+    if (targetInstitution.subjects.length === 0) {
+      setStatusMessage('');
       triggerShake('Add at least one subject and click Save before generating.');
       return;
     }
+
     setConfirmResetOpen(false);
-    solver.start({ institution, lockedSlots });
-  };
+    setStatusMessage('Generating timetable...');
+    solver.start({ institution: targetInstitution, lockedSlots });
+  } catch (err) {
+    setStatusMessage('');
+    triggerShake(
+      err instanceof Error ? err.message : 'Failed to generate timetable.'
+    );
+  }
+};
 
   const buildExportPayloadFromSolver = (): ExportTimetablePayload | null => {
     const rawSlots = solver.result?.slots ?? [];
@@ -3400,19 +3431,62 @@ export default function App(): React.ReactElement {
                   <div className="concession-editor-panel">
                     <div className="action-form">
                       <select
-                        value={concessionTeacherId}
-                        onChange={(e) => setConcessionTeacherId(e.target.value)}
+                        value={
+                          selectedConcessionTeacherIds.length === draft.teachers.length &&
+                          draft.teachers.length > 0
+                            ? '__ALL__'
+                            : concessionTeacherId
+                        }
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          if (val === '__ALL__') {
+                            const allIds = draft.teachers.map((t) => t.id);
+                            setSelectedConcessionTeacherIds(allIds);
+                          } else {
+                            setConcessionTeacherId(val);
+                            setSelectedConcessionTeacherIds(val ? [val] : []);
+                          }
+                        }}
                         aria-label="Select teacher for concession"
                         className="field-select"
                         style={{ minWidth: 220 }}
                       >
                         <option value="">Select teacher</option>
+                        <option value="__ALL__">Select All Teachers ({draft.teachers.length})</option>
                         {draft.teachers.map((t) => (
                           <option key={t.id} value={t.id}>
                             {t.name} ({t.code})
                           </option>
                         ))}
                       </select>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const allIds = draft.teachers.map((t) => t.id);
+                          const allSelected =
+                            allIds.length > 0 &&
+                            allIds.every((id) => selectedConcessionTeacherIds.includes(id));
+                          if (allSelected) {
+                            const fallbackId = concessionTeacherId || draft.teachers[0]?.id || '';
+                            setSelectedConcessionTeacherIds(fallbackId ? [fallbackId] : []);
+                            if (fallbackId && !concessionTeacherId) {
+                              setConcessionTeacherId(fallbackId);
+                            }
+                          } else {
+                            setSelectedConcessionTeacherIds(allIds);
+                            if (!concessionTeacherId && draft.teachers[0]) {
+                              setConcessionTeacherId(draft.teachers[0].id);
+                            }
+                          }
+                        }}
+                        className="btn-tab"
+                      >
+                        {draft.teachers.length > 0 &&
+                        draft.teachers.every((t) => selectedConcessionTeacherIds.includes(t.id))
+                          ? 'Unselect All'
+                          : 'Select All'}
+                      </button>
                     </div>
 
                     {activeConcessionTeacher ? (
@@ -3427,10 +3501,16 @@ export default function App(): React.ReactElement {
                               value={activeConcessionTeacher.maxPeriodsPerDay}
                               onChange={(e) => {
                                 const val = clampLimit(e.target.value, 0, 20, 6);
+                                const targetIds =
+                                  selectedConcessionTeacherIds.length > 0
+                                    ? selectedConcessionTeacherIds
+                                    : concessionTeacherId
+                                      ? [concessionTeacherId]
+                                      : [];
                                 stageDraft((prev) => ({
                                   ...prev,
                                   teachers: prev.teachers.map((item) =>
-                                    item.id === activeConcessionTeacher.id
+                                    targetIds.includes(item.id)
                                       ? { ...item, maxPeriodsPerDay: val }
                                       : item,
                                   ),
