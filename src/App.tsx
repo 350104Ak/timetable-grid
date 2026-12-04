@@ -1064,7 +1064,20 @@ export default function App(): React.ReactElement {
       }
     };
   }, []);
-
+const triggerShake = (msg: string): void => {
+    setValidationError(msg);
+    setShakeValidation(false);
+    window.requestAnimationFrame(() => {
+      setShakeValidation(true);
+      if (shakeTimerRef.current !== null) {
+        window.clearTimeout(shakeTimerRef.current);
+      }
+      shakeTimerRef.current = window.setTimeout(() => {
+        setShakeValidation(false);
+      }, 420);
+    });
+  };
+  
   const prevSolverRunningRef = useRef<boolean>(false);
 
   useEffect(() => {
