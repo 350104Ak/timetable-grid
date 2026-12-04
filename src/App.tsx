@@ -1305,12 +1305,9 @@ export default function App(): React.ReactElement {
       return;
     }
 
-    const targetInstitution =
-      typeof getEffectiveInstitution === 'function'
-        ? getEffectiveInstitution()
-        : institution;
+    const targetInstitution = institution;
 
-    if (hasDraftChanges && typeof getEffectiveInstitution !== 'function') {
+    if (hasDraftChanges) {
       setStatusMessage('');
       triggerShake('Click Save before generating to apply draft changes.');
       return;
