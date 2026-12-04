@@ -1380,7 +1380,123 @@ const triggerShake = (msg: string): void => {
     setConfirmResetOpen(false);
     setStatusMessage('');
 
+    const buildExactDiagnostic = (
+      rawReason: string,
+      inst: Institution,
+      locks: TimetableSlot[],
+    ): { exactError: string; exactSolutions: string[] } => {
+      const exactSolutions: string[] = [];
+      const issues: string[] = [];
+
+      const classesList = Array.isArray((inst as any)?.classes) ? (inst as any).classes : [];
+      const teachersList = Array.isArray((inst as any)?.teachers) ? (inst as any).teachers : [];
+      const subjectsList = Array.isArray((inst as any)?.subjects) ? (inst as any).subjects : [];
+      const daysList = Array.isArray((inst as any)?.days) ? (inst as any).days : [];
+      const periodsList = Array.isArray((inst as any)?.periods) ? (inst as any).periods : [];
+
+      const totalDays = daysList.length || 6;
+      const totalPeriods = periodsList.length || 0;
+      const maxSlotsPerClass = totalDays * totalPeriods;
+
+      for (const cls of classesList) {
+        const clsId = cls?.id;
+        const clsName = cls?.name || cls?.code || String(clsId || 'Class');
+        const clsSubjects = subjectsList.filter(
+          (s: any) =>
+            s?.classId === clsId ||
+            (Array.isArray(s?.classIds) && s.classIds.includes(clsId)),
+        );
+        const assignedPeriods = clsSubjects.reduce(
+          (sum: number, s: any) =>
+            sum + (Number(s?.periodsPerWeek ?? s?.weeklyPeriods ?? s?.periods ?? 0) || 0),
+          0,
+        );
+        const lockedForClass = Array.isArray(locks)
+          ? locks.filter((l: any) => l?.classId === clsId).length
+          : 0;
+
+        if (maxSlotsPerClass > 0 && assignedPeriods > maxSlotsPerClass) {
+          const diff = assignedPeriods - maxSlotsPerClass;
+          issues.push(
+            `Class "${clsName}" has ${assignedPeriods} assigned periods/week, exceeding ${maxSlotsPerClass} weekly slots (${totalDays} days × ${totalPeriods} periods) by ${diff}.`,
+          );
+          exactSolutions.push(
+            `Reduce "${clsName}" subject periods by at least ${diff} (to ${maxSlotsPerClass} or fewer), or increase Days / Periods.`,
+          );
+        } else if (maxSlotsPerClass > 0 && assignedPeriods + lockedForClass > maxSlotsPerClass) {
+          issues.push(
+            `Class "${clsName}" has ${assignedPeriods} assigned periods + ${lockedForClass} locked slots, exceeding ${maxSlotsPerClass} weekly slots.`,
+          );
+          exactSolutions.push(
+            `Unlock/remove conflicting locked slots for "${clsName}" or reduce its assigned periods.`,
+          );
+        }
+      }
+
+      for (const tch of teachersList) {
+        const tchId = tch?.id;
+        const tchName = tch?.name || tch?.code || String(tchId || 'Teacher');
+        const maxWeek = Number(tch?.maxPeriodsPerWeek ?? tch?.maxPerWeek ?? 0);
+
+        const tchSubjects = subjectsList.filter(
+          (s: any) =>
+            s?.teacherId === tchId ||
+            (Array.isArray(s?.teacherIds) && s.teacherIds.includes(tchId)),
+        );
+        const tchPeriods = tchSubjects.reduce(
+          (sum: number, s: any) =>
+            sum + (Number(s?.periodsPerWeek ?? s?.weeklyPeriods ?? s?.periods ?? 0) || 0),
+          0,
+        );
+
+        if (maxWeek > 0 && tchPeriods > maxWeek) {
+          const diff = tchPeriods - maxWeek;
+          issues.push(
+            `Teacher "${tchName}" has ${tchPeriods} assigned periods/week, exceeding Max/Week (${maxWeek}) by ${diff}.`,
+          );
+          exactSolutions.push(
+            `Set "${tchName}" Max/Week to at least ${tchPeriods} in Concessions, reassign ${diff} period(s) to another teacher, or lower subject periods.`,
+          );
+        }
+      }
+
+      for (const sub of subjectsList) {
+        const periodsCount = Number(
+          sub?.periodsPerWeek ?? sub?.weeklyPeriods ?? sub?.periods ?? 0,
+        );
+        const hasTeacher =
+          Boolean(sub?.teacherId) ||
+          (Array.isArray(sub?.teacherIds) && sub.teacherIds.length > 0);
+
+        if (periodsCount > 0 && !hasTeacher) {
+          const subName = sub?.name || sub?.code || sub?.id || 'Subject';
+          issues.push(
+            `Subject "${subName}" has ${periodsCount} period(s)/week assigned, but no teacher is mapped.`,
+          );
+          exactSolutions.push(
+            `Assign a teacher to "${subName}" in Assign Periods / Subjects (or set its periods to 0).`,
+          );
+        }
+      }
+
+      if (issues.length === 0) {
+        issues.push(rawReason);
+        exactSolutions.push(
+          'Check Max/Day, Max Continuous limit, disabled days/periods, or locked slots that restrict valid combinations without exceeding weekly counts.',
+        );
+        exactSolutions.push(
+          'Relax the strictest constraint in Concessions / Blocking / Locked Slots, click Save, and click Generate again.',
+        );
+      }
+
+      return {
+        exactError: issues.join(' | '),
+        exactSolutions: Array.from(new Set(exactSolutions)),
+      };
+    };
+
     try {
+      setSolverSolutions([]);
       solver.start({ institution: targetInstitution, lockedSlots });
     } catch (err) {
       setStatusMessage('');
@@ -1388,7 +1504,9 @@ const triggerShake = (msg: string): void => {
         err instanceof Error && err.message
           ? err.message
           : 'Unexpected failure while running the solver.';
-      triggerShake(`Generation Error (Solver Engine): ${reason}`);
+      const diag = buildExactDiagnostic(reason, targetInstitution, lockedSlots);
+      setSolverSolutions(diag.exactSolutions);
+      triggerShake(`Generation Error (Solver Engine): ${diag.exactError}`);
     }
   } catch (err) {
     setStatusMessage('');
@@ -1396,6 +1514,9 @@ const triggerShake = (msg: string): void => {
       err instanceof Error && err.message
         ? err.message
         : 'Unable to start timetable generation.';
+    setSolverSolutions([
+      'Check draft data and constraints, click Save, and click Generate again.',
+    ]);
     triggerShake(`Generation Error (Timetable Generator): ${reason}`);
   }
 };
