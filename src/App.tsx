@@ -997,6 +997,7 @@ export default function App(): React.ReactElement {
   const [validationError, setValidationError] = useState<string>('');
   const [shakeValidation, setShakeValidation] = useState<boolean>(false);
   const [showErrorDetails, setShowErrorDetails] = useState<boolean>(false);
+  const [solverSolutions, setSolverSolutions] = useState<string[]>([]);
   const [confirmResetOpen, setConfirmResetOpen] = useState<boolean>(false);
 
   const [draft, setDraft] = useState<Institution>(() => cloneInstitution(institution));
