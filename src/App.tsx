@@ -2348,7 +2348,15 @@ const triggerShake = (msg: string): void => {
             role="alert"
             className={`alert-error ${shakeValidation ? 'shake-alert' : ''}`}
           >
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap' }}>
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '12px',
+                flexWrap: 'wrap',
+              }}
+            >
               <span>{validationError}</span>
               <button
                 type="button"
@@ -2378,26 +2386,22 @@ const triggerShake = (msg: string): void => {
                 }}
               >
                 <div>
-                  <strong>Possible Causes (Subject / Teacher / Period / Constraint):</strong>
+                  <strong>Exact Cause:</strong>
                 </div>
-                <ul style={{ margin: '6px 0 10px 18px', padding: 0 }}>
-                  <li>
-                    <strong>Subjects &amp; Periods:</strong> Total assigned subject periods for a class may exceed available teaching periods, or subjects may lack valid period/teacher mapping.
-                  </li>
-                  <li>
-                    <strong>Teachers &amp; Workload:</strong> A teacher may have overlapping slot requirements or exceed daily, weekly, or consecutive period limits.
-                  </li>
-                  <li>
-                    <strong>Periods &amp; Constraints:</strong> Concessions, blocked slots, or locked slots may leave too few valid slots to place all required periods.
-                  </li>
-                </ul>
+                <div style={{ margin: '4px 0 10px 0' }}>{validationError}</div>
                 <div>
-                  <strong>What to Do Next:</strong>
+                  <strong>Exact Solution:</strong>
                 </div>
                 <ol style={{ margin: '6px 0 0 18px', padding: 0 }}>
-                  <li>Check <strong>Classes</strong>, <strong>Teachers</strong>, <strong>Subjects</strong>, <strong>Days</strong>, <strong>Periods</strong>, and <strong>Assign Periods</strong>.</li>
-                  <li>Loosen strict <strong>Concessions</strong>, <strong>Blocking</strong> rules, or conflicting <strong>Locked Slots</strong>.</li>
-                  <li>Click <strong>Save</strong> and then click <strong>Generate</strong> again.</li>
+                  {(solverSolutions.length > 0
+                    ? solverSolutions
+                    : [
+                        'Check the reported class, teacher, subject, period, or constraint conflict above.',
+                        'Click Save and then click Generate again.',
+                      ]
+                  ).map((sol, idx) => (
+                    <li key={idx}>{sol}</li>
+                  ))}
                 </ol>
               </div>
             )}
