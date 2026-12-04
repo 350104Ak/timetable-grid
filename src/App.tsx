@@ -1065,17 +1065,46 @@ export default function App(): React.ReactElement {
     };
   }, []);
 
-  const triggerShake = useCallback((msg: string): void => {
-    setValidationError(msg);
-    setShakeValidation(false);
-    window.requestAnimationFrame(() => {
-      setShakeValidation(true);
-      if (shakeTimerRef.current !== null) window.clearTimeout(shakeTimerRef.current);
-      shakeTimerRef.current = window.setTimeout(() => {
-        setShakeValidation(false);
-      }, 420);
-    });
-  }, []);
+  const prevSolverRunningRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    const wasRunning = prevSolverRunningRef.current;
+    prevSolverRunningRef.current = Boolean(solver.isRunning);
+
+    if (wasRunning && !solver.isRunning) {
+      const solverErr =
+        (solver as { error?: unknown }).error ??
+        (solver as { result?: { error?: unknown } }).result?.error;
+
+      if (solverErr) {
+        const errMsg =
+          typeof solverErr === 'string'
+            ? solverErr
+            : solverErr instanceof Error
+              ? solverErr.message
+              : 'Unable to solve timetable constraints.';
+        setStatusMessage('');
+        triggerShake(`Generation Error (Solver Engine): ${errMsg}`);
+        return;
+      }
+
+      const hasTimetable = Boolean(
+        (solver as { result?: unknown }).result ||
+          (solver as { timetable?: unknown }).timetable ||
+          (solver as { schedule?: unknown }).schedule
+      );
+
+      if (!hasTimetable) {
+        setStatusMessage('');
+        triggerShake(
+          'Generation Error (Timetable Solver): No valid timetable could be generated. Check Periods, Assign Periods, Teachers, Subjects, and Concessions / Blocking rules.'
+        );
+        return;
+      }
+
+      setStatusMessage('Timetable generated successfully.');
+    }
+  }, [solver.isRunning, solver, triggerShake]);
 
   const stageDraft = useCallback((updater: (prev: Institution) => Institution, msg?: string): void => {
     setValidationError('');
