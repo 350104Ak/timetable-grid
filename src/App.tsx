@@ -1029,6 +1029,8 @@ export default function App(): React.ReactElement {
   const [selectedRemoveSubjectId, setSelectedRemoveSubjectId] = useState<string>('');
   const [selectedEditPeriodIdx, setSelectedEditPeriodIdx] = useState<string>('');
   const [selectedRemovePeriodIdx, setSelectedRemovePeriodIdx] = useState<string>('');
+  const [assignClassFilter, setAssignClassFilter] = useState<string>('ALL');
+  const [subjectFilterClassId, setSubjectFilterClassId] = useState<string>('ALL');
 
   const [classNameInput, setClassNameInput] = useState<string>('');
   const [teacherNameInput, setTeacherNameInput] = useState<string>('');
