@@ -3159,17 +3159,196 @@ const triggerShake = (msg: string): void => {
           </div>
 
           {actionTab === 'assign' && (
-            <ActionTeacherAssignmentPanel
-              institution={institution}
-              teachers={draft.teachers}
-              classes={draft.classes}
-              subjects={draft.subjects}
-              getSubjectPeriodsPerWeek={(subId) => getSubjectPeriodsPerWeek(institution, subId)}
-              getSubjectClassNames={(subId) => getSubjectClassNames(institution, subId)}
-              assignments={teacherPeriodAssignments}
-              onChange={handleTeacherAssignmentsChange}
-              onSave={handleTeacherAssignmentsChange}
-            />
+            (() => {
+              const isClassFiltered =
+                assignClassFilter !== 'ALL' && Boolean(assignClassFilter);
+              const selectedAssignClass = isClassFiltered
+                ? draft.classes.find((c) => String(c.id) === String(assignClassFilter))
+                : undefined;
+
+              const filteredSubjects = isClassFiltered
+                ? draft.subjects.filter((s) => {
+                    const hasClassInAlloc = draft.allocations.some(
+                      (a) =>
+                        a.subjectId === s.id &&
+                        a.target.classIds.map(String).includes(String(assignClassFilter)),
+                    );
+                    const hasDirectClassId =
+                      String((s as { classId?: string }).classId ?? '') ===
+                      String(assignClassFilter);
+                    return hasClassInAlloc || hasDirectClassId;
+                  })
+                : draft.subjects;
+
+              const totalSubjectPeriods = filteredSubjects.reduce(
+                (sum, sub) => sum + getSubjectPeriodsPerWeek(draft, sub.id),
+                0,
+              );
+
+              const assignedFromArray = Array.isArray(teacherPeriodAssignments)
+                ? teacherPeriodAssignments.reduce((sum, a) => {
+                    if (!a || !a.subjects || typeof a.subjects !== 'object') {
+                      return sum;
+                    }
+                    if (isClassFiltered) {
+                      const matchesClassScope =
+                        a.scopeMode === 'classwise'
+                          ? String(a.classId ?? '') === String(assignClassFilter)
+                          : true;
+                      if (!matchesClassScope) return sum;
+                    }
+
+                    const subTotal = Object.entries(a.subjects).reduce(
+                      (inner, [subId, sel]: [string, any]) => {
+                        if (!sel?.selected) return inner;
+                        if (isClassFiltered) {
+                          const subObj = draft.subjects.find(
+                            (s) =>
+                              String(s.id ?? s.code ?? s.name) === String(subId),
+                          );
+                          const belongsToClass =
+                            (subObj &&
+                              filteredSubjects.some((fs) => fs.id === subObj.id)) ||
+                            (a.scopeMode === 'classwise' &&
+                              String(a.classId ?? '') ===
+                                String(assignClassFilter));
+                          if (!belongsToClass) return inner;
+                        }
+                        const pVal = parseInt(String(sel?.periods ?? '0'), 10);
+                        return inner + (Number.isNaN(pVal) ? 0 : pVal);
+                      },
+                      0,
+                    );
+                    return sum + subTotal;
+                  }, 0)
+                : 0;
+
+              const totalAssignedPeriods =
+                assignedFromArray > 0 ? assignedFromArray : totalSubjectPeriods;
+
+              const teachingPeriodsCount = draft.config.periods.filter(
+                (p) => p.kind !== 'break',
+              ).length;
+              const workingDaysCount = draft.config.workingDays.length;
+              const classesCountForCapacity = isClassFiltered
+                ? 1
+                : draft.classes.length;
+              const totalAvailableSlots =
+                classesCountForCapacity * workingDaysCount * teachingPeriodsCount;
+
+              const isOverCapacity =
+                totalAvailableSlots > 0 &&
+                totalAssignedPeriods > totalAvailableSlots;
+              const diff = totalAssignedPeriods - totalAvailableSlots;
+
+              const scopeLabel = isClassFiltered
+                ? `${selectedAssignClass?.name ?? 'Selected Class'}`
+                : 'All Classes';
+
+              return (
+                <div>
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      flexWrap: 'wrap',
+                      gap: '10px',
+                      padding: '10px 12px',
+                      marginBottom: '12px',
+                      borderRadius: '8px',
+                      background: isOverCapacity ? '#fef2f2' : '#f8fafc',
+                      border: `1px solid ${isOverCapacity ? '#fca5a5' : '#e2e8f0'}`,
+                      color: isOverCapacity ? '#991b1b' : '#0f172a',
+                      fontSize: '13px',
+                    }}
+                  >
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        flexWrap: 'wrap',
+                        gap: '8px',
+                      }}
+                    >
+                      <label
+                        htmlFor="assign-class-filter"
+                        style={{ fontWeight: 600, fontSize: '12px' }}
+                      >
+                        Class Filter:
+                      </label>
+                      <select
+                        id="assign-class-filter"
+                        value={assignClassFilter}
+                        onChange={(e) => setAssignClassFilter(e.target.value)}
+                        className="field-select"
+                      >
+                        <option value="ALL">All Classes</option>
+                        {draft.classes.map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.name}
+                          </option>
+                        ))}
+                      </select>
+
+                      <span>
+                        <strong>{scopeLabel} Assigned Periods:</strong>{' '}
+                        <strong>{totalAssignedPeriods}</strong>
+                        {totalAvailableSlots > 0 && (
+                          <>
+                            {' '}
+                            <span>/</span>{' '}
+                            <span>
+                              Capacity: <strong>{totalAvailableSlots}</strong>{' '}
+                              ({classesCountForCapacity}{' '}
+                              {classesCountForCapacity === 1 ? 'class' : 'classes'} ×{' '}
+                              {workingDaysCount} days × {teachingPeriodsCount}{' '}
+                              teaching periods)
+                            </span>
+                          </>
+                        )}
+                      </span>
+                    </div>
+
+                    <div>
+                      {isOverCapacity ? (
+                        <strong style={{ color: '#dc2626' }}>
+                          Clash in {scopeLabel}: +{diff} period(s) over capacity (
+                          {totalAssignedPeriods} assigned vs {totalAvailableSlots}{' '}
+                          available)
+                        </strong>
+                      ) : (
+                        <span style={{ color: '#15803d', fontWeight: 600 }}>
+                          {totalAvailableSlots > 0
+                            ? `${scopeLabel}: Within capacity (${Math.max(0, -diff)} slot(s) spare)`
+                            : 'Period count ready'}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  <ActionTeacherAssignmentPanel
+                    institution={institution}
+                    teachers={draft.teachers}
+                    classes={
+                      isClassFiltered && selectedAssignClass
+                        ? [selectedAssignClass]
+                        : draft.classes
+                    }
+                    subjects={filteredSubjects}
+                    getSubjectPeriodsPerWeek={(subId) =>
+                      getSubjectPeriodsPerWeek(institution, subId)
+                    }
+                    getSubjectClassNames={(subId) =>
+                      getSubjectClassNames(institution, subId)
+                    }
+                    assignments={teacherPeriodAssignments}
+                    onChange={handleTeacherAssignmentsChange}
+                    onSave={handleTeacherAssignmentsChange}
+                  />
+                </div>
+              );
+            })()
           )}
 
                   {actionTab !== 'days' && actionTab !== 'assign' && (
@@ -3432,6 +3611,95 @@ const triggerShake = (msg: string): void => {
             )
           )}
 
+          {actionTab === 'subjects' && (
+            (() => {
+              const filteredSubjects =
+                subjectFilterClassId === 'ALL'
+                  ? draft.subjects
+                  : draft.subjects.filter((s) => {
+                      const clsMatch = draft.allocations.some(
+                        (a) =>
+                          a.subjectId === s.id &&
+                          a.target.classIds.includes(subjectFilterClassId),
+                      );
+                      return (
+                        clsMatch ||
+                        (s as { classId?: string }).classId === subjectFilterClassId
+                      );
+                    });
+
+              const totalPeriodsForScope = filteredSubjects.reduce(
+                (sum, s) =>
+                  sum + getSubjectPeriodsPerWeek(draft, s.id),
+                0,
+              );
+
+              const selectedClassObj = draft.classes.find(
+                (c) => c.id === subjectFilterClassId,
+              );
+
+              return (
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    flexWrap: 'wrap',
+                    gap: '10px',
+                    padding: '10px 12px',
+                    marginBottom: '12px',
+                    borderRadius: '8px',
+                    background: '#f8fafc',
+                    border: '1px solid #e2e8f0',
+                    fontSize: '13px',
+                  }}
+                >
+                  <div>
+                    <strong>
+                      {subjectFilterClassId === 'ALL'
+                        ? 'All Classes Summary:'
+                        : `${selectedClassObj?.name ?? 'Selected Class'} Summary:`}
+                    </strong>{' '}
+                    <span>
+                      Total Subjects: <strong>{filteredSubjects.length}</strong>
+                    </span>{' '}
+                    <span>·</span>{' '}
+                    <span>
+                      Total Periods / Week:{' '}
+                      <strong>{totalPeriodsForScope}</strong>
+                    </span>
+                  </div>
+
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <label
+                      htmlFor="subject-scope-filter"
+                      style={{ fontWeight: 600, fontSize: '12px' }}
+                    >
+                      Scope:
+                    </label>
+                    <select
+                      id="subject-scope-filter"
+                      value={subjectFilterClassId}
+                      onChange={(e) => {
+                        setSubjectFilterClassId(e.target.value);
+                        setSelectedEditSubjectId('');
+                        setSelectedRemoveSubjectId('');
+                      }}
+                      className="field-select"
+                    >
+                      <option value="ALL">All Classes</option>
+                      {draft.classes.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              );
+            })()
+          )}
+
           {actionTab === 'subjects' && actionMode === 'add' && (
             <form onSubmit={handleAddSubject} className="action-form">
               <input
@@ -3490,124 +3758,220 @@ const triggerShake = (msg: string): void => {
           )}
 
           {actionTab === 'subjects' && actionMode === 'edit' && (
-            draft.subjects.length === 0 ? (
-              <EmptyActionNotice message="Nothing to edit — no subjects added yet." />
-            ) : (
-              <div className="action-form">
-                <select
-                  value={selectedEditSubjectId}
-                  onChange={(e) => setSelectedEditSubjectId(e.target.value)}
-                  className="field-select"
-                >
-                  <option value="">Select subject to edit</option>
-                  {draft.subjects.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.name} ({s.code})
-                    </option>
-                  ))}
-                </select>
-                {activeEditSubject && (
-                  <>
-                    <input
-                      type="text"
-                      value={activeEditSubject.name}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        stageDraft((prev) => ({
-                          ...prev,
-                          subjects: prev.subjects.map((item) =>
-                            item.id === activeEditSubject.id ? { ...item, name: val } : item,
+            (() => {
+              const editSubjectsList =
+                subjectFilterClassId === 'ALL'
+                  ? draft.subjects
+                  : draft.subjects.filter((s) => {
+                      const clsMatch = draft.allocations.some(
+                        (a) =>
+                          a.subjectId === s.id &&
+                          a.target.classIds.includes(subjectFilterClassId),
+                      );
+                      return (
+                        clsMatch ||
+                        (s as { classId?: string }).classId === subjectFilterClassId
+                      );
+                    });
+
+              return editSubjectsList.length === 0 ? (
+                <EmptyActionNotice message="Nothing to edit — no subjects found for this selection." />
+              ) : (
+                <div className="action-form" style={{ flexWrap: 'wrap', gap: '8px' }}>
+                  <select
+                    value={selectedEditSubjectId}
+                    onChange={(e) => setSelectedEditSubjectId(e.target.value)}
+                    className="field-select"
+                    style={{ minWidth: 260 }}
+                  >
+                    <option value="">Select subject to edit</option>
+                    {editSubjectsList.map((s) => {
+                      const pCount = getSubjectPeriodsPerWeek(draft, s.id);
+                      const matchingAllocs = draft.allocations.filter(
+                        (a) => a.subjectId === s.id,
+                      );
+                      const classNames = Array.from(
+                        new Set(
+                          matchingAllocs.flatMap((a) =>
+                            a.target.classIds.map(
+                              (cid) =>
+                                draft.classes.find((c) => c.id === cid)?.name ??
+                                cid,
+                            ),
                           ),
-                        }));
-                      }}
-                      className="field-input"
-                    />
-                    <input
-                      type="text"
-                      value={activeEditSubject.code}
-                      onChange={(e) => {
-                        const val = e.target.value.toUpperCase();
-                        stageDraft((prev) => ({
-                          ...prev,
-                          subjects: prev.subjects.map((item) =>
-                            item.id === activeEditSubject.id ? { ...item, code: val } : item,
-                          ),
-                        }));
-                      }}
-                      className="field-input"
-                      style={{ width: 80 }}
-                    />
-                    <input
-                      type="number"
-                      min={1}
-                      max={40}
-                      value={getSubjectPeriodsPerWeek(draft, activeEditSubject.id)}
-                      onChange={(e) => {
-                        const pVal = clampPeriods(e.target.value, DEFAULT_SUBJECT_PERIODS);
-                        stageDraft((prev) => ({
-                          ...prev,
-                          allocations: upsertSubjectAllocation(
-                            prev.allocations,
-                            activeEditSubject.id,
-                            pVal,
-                            prev.classes,
-                            prev.teachers,
-                            '',
-                          ),
-                        }));
-                      }}
-                      className="field-input"
-                      style={{ width: 80 }}
-                    />
-                  </>
-                )}
-              </div>
-            )
+                        ),
+                      );
+                      const clsPrefix =
+                        classNames.length > 0 ? `${classNames.join(', ')} · ` : '';
+                      return (
+                        <option key={s.id} value={s.id}>
+                          {clsPrefix}
+                          {s.name} ({s.code}) · {pCount} p/wk
+                        </option>
+                      );
+                    })}
+                  </select>
+                  {activeEditSubject && (
+                    <>
+                      <input
+                        type="text"
+                        value={activeEditSubject.name}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          stageDraft((prev) => ({
+                            ...prev,
+                            subjects: prev.subjects.map((item) =>
+                              item.id === activeEditSubject.id
+                                ? { ...item, name: val }
+                                : item,
+                            ),
+                          }));
+                        }}
+                        placeholder="Subject name"
+                        className="field-input"
+                      />
+                      <input
+                        type="text"
+                        value={activeEditSubject.code}
+                        onChange={(e) => {
+                          const val = e.target.value.toUpperCase();
+                          stageDraft((prev) => ({
+                            ...prev,
+                            subjects: prev.subjects.map((item) =>
+                              item.id === activeEditSubject.id
+                                ? { ...item, code: val }
+                                : item,
+                            ),
+                          }));
+                        }}
+                        placeholder="Code"
+                        className="field-input"
+                        style={{ width: 80 }}
+                      />
+                      <input
+                        type="number"
+                        min={1}
+                        max={40}
+                        value={getSubjectPeriodsPerWeek(draft, activeEditSubject.id)}
+                        onChange={(e) => {
+                          const pVal = clampPeriods(
+                            e.target.value,
+                            DEFAULT_SUBJECT_PERIODS,
+                          );
+                          const targetClsId =
+                            subjectFilterClassId !== 'ALL'
+                              ? subjectFilterClassId
+                              : '';
+                          stageDraft((prev) => ({
+                            ...prev,
+                            allocations: upsertSubjectAllocation(
+                              prev.allocations,
+                              activeEditSubject.id,
+                              pVal,
+                              prev.classes,
+                              prev.teachers,
+                              targetClsId,
+                            ),
+                          }));
+                        }}
+                        title="Periods per week"
+                        className="field-input"
+                        style={{ width: 90 }}
+                      />
+                    </>
+                  )}
+                </div>
+              );
+            })()
           )}
 
           {actionTab === 'subjects' && actionMode === 'remove' && (
-            draft.subjects.length === 0 ? (
-              <EmptyActionNotice message="Nothing to remove — no subjects added yet." />
-            ) : (
-              <div className="action-form">
-                <select
-                  value={selectedRemoveSubjectId}
-                  onChange={(e) => setSelectedRemoveSubjectId(e.target.value)}
-                  className="field-select"
-                >
-                  <option value="">Select subject to remove</option>
-                  {draft.subjects.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.name} ({s.code})
-                    </option>
-                  ))}
-                </select>
-                {activeRemoveSubject && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const target = activeRemoveSubject;
-                      stageDraft(
-                        (prev) => ({
-                          ...prev,
-                          subjects: prev.subjects.filter((item) => item.id !== target.id),
-                          allocations: prev.allocations.filter((a) => a.subjectId !== target.id),
-                          teachers: prev.teachers.map((t) => ({
-                            ...t,
-                            subjectIds: t.subjectIds.filter((sid) => sid !== target.id),
-                          })),
-                        }),
-                        `Removed "${target.name}" from draft — click Save.`,
+            (() => {
+              const removeSubjectsList =
+                subjectFilterClassId === 'ALL'
+                  ? draft.subjects
+                  : draft.subjects.filter((s) => {
+                      const clsMatch = draft.allocations.some(
+                        (a) =>
+                          a.subjectId === s.id &&
+                          a.target.classIds.includes(subjectFilterClassId),
                       );
-                      setSelectedRemoveSubjectId('');
-                    }}
-                    className="btn-remove-item"
+                      return (
+                        clsMatch ||
+                        (s as { classId?: string }).classId === subjectFilterClassId
+                      );
+                    });
+
+              return removeSubjectsList.length === 0 ? (
+                <EmptyActionNotice message="Nothing to remove — no subjects found for this selection." />
+              ) : (
+                <div className="action-form" style={{ flexWrap: 'wrap', gap: '8px' }}>
+                  <select
+                    value={selectedRemoveSubjectId}
+                    onChange={(e) => setSelectedRemoveSubjectId(e.target.value)}
+                    className="field-select"
+                    style={{ minWidth: 260 }}
                   >
-                    Remove
-                  </button>
-                )}
-              </div>
-            )
+                    <option value="">Select subject to remove</option>
+                    {removeSubjectsList.map((s) => {
+                      const pCount = getSubjectPeriodsPerWeek(draft, s.id);
+                      const matchingAllocs = draft.allocations.filter(
+                        (a) => a.subjectId === s.id,
+                      );
+                      const classNames = Array.from(
+                        new Set(
+                          matchingAllocs.flatMap((a) =>
+                            a.target.classIds.map(
+                              (cid) =>
+                                draft.classes.find((c) => c.id === cid)?.name ??
+                                cid,
+                            ),
+                          ),
+                        ),
+                      );
+                      const clsPrefix =
+                        classNames.length > 0 ? `${classNames.join(', ')} · ` : '';
+                      return (
+                        <option key={s.id} value={s.id}>
+                          {clsPrefix}
+                          {s.name} ({s.code}) · {pCount} p/wk
+                        </option>
+                      );
+                    })}
+                  </select>
+                  {activeRemoveSubject && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const target = activeRemoveSubject;
+                        stageDraft(
+                          (prev) => ({
+                            ...prev,
+                            subjects: prev.subjects.filter(
+                              (item) => item.id !== target.id,
+                            ),
+                            allocations: prev.allocations.filter(
+                              (a) => a.subjectId !== target.id,
+                            ),
+                            teachers: prev.teachers.map((t) => ({
+                              ...t,
+                              subjectIds: t.subjectIds.filter(
+                                (sid) => sid !== target.id,
+                              ),
+                            })),
+                          }),
+                          `Removed "${target.name}" from draft — click Save.`,
+                        );
+                        setSelectedRemoveSubjectId('');
+                      }}
+                      className="btn-remove-item"
+                    >
+                      Remove
+                    </button>
+                  )}
+                </div>
+              );
+            })()
           )}
 
           {actionTab === 'days' && (
