@@ -690,7 +690,7 @@ function diagnoseInstitution(inst: Institution, rawReason: string): DiagnosticRe
     solutions.push('Add more teachers or raise Max/Week / Max/Day limits in Concessions.');
   }
 
-  const blocking = false;
+  const blocking = issues.length > 0;
   if (!blocking) {
     const constrained = inst.teachers
       .filter(
@@ -1711,6 +1711,9 @@ export default function App(): React.ReactElement {
   const [extraPeriodClassIds, setExtraPeriodClassIds] = useState<string[]>([]);
 
   const solver = useTimetableSolver();
+  // Solver options (read by the solver worker from institution.config).
+  const [flexibleMode, setFlexibleMode] = useState<boolean>(false);
+  const [strictConsecutive, setStrictConsecutive] = useState<boolean>(false);
   const shakeTimerRef = useRef<number | null>(null);
   const generateNotesRef = useRef<string[]>([]);
   const institutionRef = useRef<Institution>(institution);
@@ -1792,8 +1795,13 @@ export default function App(): React.ReactElement {
         res.slots.length === 0
           ? 'No lesson could be placed.'
           : `Only ${res.stats?.placedSessions ?? res.slots.length} of ${res.stats?.totalSessions ?? res.slots.length + unplacedCount} sessions could be placed.`;
+      // The solver proves some overloads before searching (named teacher / class): show them first.
+      const proven = (res.warnings ?? [])
+        .filter((w) => w.startsWith('Infeasible:'))
+        .slice(0, 3)
+        .map((w) => w.replace(/^Infeasible:\s*/, ''));
       const diag = buildExactDiagnostic(
-        topReasons.length > 0 ? `${headline} ${topReasons.join('; ')}` : headline,
+        [headline, proven.join(' '), topReasons.join('; ')].filter(Boolean).join(' '),
         inst,
       );
       setSolverSolutions(diag.exactSolutions);
@@ -2099,6 +2107,10 @@ export default function App(): React.ReactElement {
       }
       generateNotesRef.current = notes;
       setConfirmResetOpen(false);
+      // Extra solver switches travel inside the config (the worker reads them from there).
+      const solverConfig = solverInstitution.config as unknown as Record<string, unknown>;
+      solverConfig.flexibleFallback = flexibleMode;
+      solverConfig.strictConsecutive = strictConsecutive;
       solver.start({ institution: solverInstitution, lockedSlots });
     } catch (err) {
       const reason =
@@ -3012,9 +3024,33 @@ export default function App(): React.ReactElement {
                   )}
                 </>
               ) : (
-                <button type="button" onClick={handleGenerate} className="btn-generate">
-                  Generate
-                </button>
+                <>
+                  <button type="button" onClick={handleGenerate} className="btn-generate">
+                    Generate
+                  </button>
+                  <label
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, color: '#475569' }}
+                    title="If some lessons still cannot be placed, relax teacher rules one step at a time (consecutive limit, sessions/day, daily limit, weekly limit) and list every compromise."
+                  >
+                    <input
+                      type="checkbox"
+                      checked={flexibleMode}
+                      onChange={(e) => setFlexibleMode(e.target.checked)}
+                    />
+                    Flexible mode
+                  </label>
+                  <label
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, color: '#475569' }}
+                    title="Treat Max Continuous as a hard limit for every value (otherwise only a limit of 1 is hard; larger values are a soft preference)."
+                  >
+                    <input
+                      type="checkbox"
+                      checked={strictConsecutive}
+                      onChange={(e) => setStrictConsecutive(e.target.checked)}
+                    />
+                    Strict Max Continuous
+                  </label>
+                </>
               )}
               <button
                 type="button"

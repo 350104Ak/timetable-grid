@@ -32,6 +32,26 @@
  *
  * The solver runs in short time slices and yields to the event loop between them, so a
  * `stop` message ("Stop & Keep Best") is honoured within ~30 ms.
+ *
+ * v2 additions (tight-constraint handling)
+ *  - FEASIBILITY ANALYSIS before searching: per teacher and per student group the solver
+ *    computes the true usable capacity (availability, class/subject off cells, max/day,
+ *    max/week, max-continuous) and a bipartite-matching bound. Provable overloads are
+ *    reported as `Infeasible: ...` warnings that name the teacher / class, and almost-full
+ *    teachers as `Tight: ...`. Unplaced-lesson reasons mention the same bottlenecks.
+ *  - EJECTION-CHAIN REPAIR (phase `repair`): when backtracking stalls, every unplaced session
+ *    is forced into its cheapest slot by ejecting the few sessions that block it; the ejected
+ *    sessions are re-inserted elsewhere (tabu list stops cycling). This is the swap /
+ *    chain-move that lets a nearly full timetable reach 100 %.
+ *  - Backtracking uses solution-guided value ordering (phase saving), a capped restart
+ *    schedule and a stagnation cut-off, so time is not burnt on hopeless dives.
+ *  - OPTIONAL flexible fallback (`flexibleFallback`): if sessions still cannot be placed under
+ *    strict rules, the least important teacher rules are relaxed step by step (consecutive
+ *    limit, sessions/day, daily limit, weekly limit) and every compromise is listed.
+ *  - OPTIONAL `strictConsecutive`: makes Max Continuous a HARD limit for every value
+ *    (v1 enforced it as hard only for 1; larger values were just a soft fatigue cost).
+ *  Both flags are read from `options` or from `institution.config`.
+ *  Extra options: `repairTimeLimitMs` (default 15000).
  */
 
 import { DEFAULT_SOLVER_OPTIONS } from '../types/timetable';
@@ -109,6 +129,17 @@ function createRng(seed: number): () => number {
   };
 }
 
+/** Reads a non-negative numeric option that the shared SolverOptions type may not declare. */
+function numOpt(o: unknown, key: string, fallback: number): number {
+  const v = (o as Record<string, unknown> | null | undefined)?.[key];
+  return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : fallback;
+}
+
+/** Reads a boolean flag from the options first, then from the institution config. */
+function flagOpt(opts: unknown, cfg: unknown, key: string): boolean {
+  return (opts as Record<string, unknown> | null | undefined)?.[key] === true || (cfg as Record<string, unknown>)[key] === true;
+}
+
 function yieldToEventLoop(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));
 }
@@ -135,8 +166,6 @@ interface PAlloc {
 }
 
 interface PVar {
-  /** Higher = more restricted by blocking / off-slots / concessions; placed first. */
-  priority: number;
   index: number;
   id: string;
   /** Allocation indices placed together (1 member, or several for parallel blocks). */
@@ -185,6 +214,8 @@ interface Model {
   enforceAvailability: boolean;
   enforceLoad: boolean;
   enforceSessionLimit: boolean;
+  /** Max Continuous is a hard limit for every value (not only 1). Set by solve(). */
+  strictConsec: boolean;
   wEven: number;
   wGap: number;
   wFat: number;
@@ -561,7 +592,6 @@ function buildModel(inst: Institution): BuildResult {
       sessionIndex,
       blockId,
       roomOffset,
-      priority: 0,
       memberOrder: members.map((_, i) => i).sort((x, y) => allocs[members[x]].roomCandidates.length - allocs[members[y]].roomCandidates.length),
       neighbors: new Int32Array(0),
     });
@@ -660,6 +690,7 @@ function buildModel(inst: Institution): BuildResult {
     enforceAvailability: hard.teacherAvailability,
     enforceLoad: hard.teacherLoadLimits,
     enforceSessionLimit: hard.sessionsPerDayLimit,
+    strictConsec: false,
     wEven: Math.max(0, soft.evenDistribution) / 10,
     wGap: Math.max(0, soft.gapMinimization) / 10,
     wFat: Math.max(0, soft.fatigueConsecutive) / 10,
@@ -703,6 +734,11 @@ class Engine {
   private overOut = 0;
   private readonly rowSet = new Set<number>();
   private readonly rowKeys: number[] = [];
+  /** Bit mask of reason codes that check() ignores (flexible fallback only; 0 = strict). */
+  relax = 0;
+  /** Bottleneck notes (set by analyzeFeasibility) appended to unplaced-lesson diagnostics. */
+  teacherNote: string[] = [];
+  keyNote: string[] = [];
 
   constructor(m: Model) {
     this.m = m;
@@ -748,7 +784,9 @@ class Engine {
     for (let i = 0; i < pv.members.length; i++) {
       const ai = pv.members[i];
       const a = m.allocs[ai];
-      if (m.enforceSessionLimit && this.allocDay[ai * m.D + day] >= a.maxPerDay) return R_SESSION_LIMIT;
+      if (m.enforceSessionLimit && this.allocDay[ai * m.D + day] >= a.maxPerDay && (this.relax & (1 << R_SESSION_LIMIT)) === 0) {
+        return R_SESSION_LIMIT;
+      }
       for (let p = 0; p < size; p++) {
         if (m.allocOff[ai * m.N + slot + p] !== 0) return R_SUBJECT_OFF;
       }
@@ -768,10 +806,24 @@ class Engine {
         }
 
         if (m.enforceLoad) {
-          if (this.teacherDay[t * m.D + day] + size > m.teacherMaxDay[t]) return R_TEACHER_DAY_LIMIT;
-          if (this.teacherWeek[t] + size > m.teacherMaxWeek[t]) return R_TEACHER_WEEK_LIMIT;
+          if (this.teacherDay[t * m.D + day] + size > m.teacherMaxDay[t] && (this.relax & (1 << R_TEACHER_DAY_LIMIT)) === 0) {
+            return R_TEACHER_DAY_LIMIT;
+          }
+          if (this.teacherWeek[t] + size > m.teacherMaxWeek[t] && (this.relax & (1 << R_TEACHER_WEEK_LIMIT)) === 0) {
+            return R_TEACHER_WEEK_LIMIT;
+          }
 
-          if (m.teacherMaxConsec[t] === 1) {
+          if (m.strictConsec && m.teacherMaxConsec[t] > 1 && m.teacherMaxConsec[t] < UNLIMITED && (this.relax & (1 << R_TEACHER_CONSEC)) === 0) {
+            // Occupied teaching periods directly before / after the block form one run with it.
+            const dayStart = t * m.N + day * m.P;
+            let left = 0;
+            for (let p = start - 1; p >= 0 && m.isTeaching[p] && this.teacherOcc[dayStart + p] !== 0; p--) left++;
+            let right = 0;
+            for (let p = start + size; p < m.P && m.isTeaching[p] && this.teacherOcc[dayStart + p] !== 0; p++) right++;
+            if (left + size + right > m.teacherMaxConsec[t]) return R_TEACHER_CONSEC;
+          }
+
+          if (m.teacherMaxConsec[t] === 1 && (this.relax & (1 << R_TEACHER_CONSEC)) === 0) {
             const dayStart = day * m.P;
             let prevP = start - 1;
             while (prevP >= 0 && !m.isTeaching[prevP]) prevP--;
@@ -936,6 +988,195 @@ class Engine {
       if (after < m.P && this.teacherOcc[tb + after] !== 0) score -= 1;
     }
     return score;
+  }
+
+  /* ------------------------ static domains & blockers ------------------------- */
+
+  /** Slots where `v` could ever go, ignoring what is currently placed (availability, off cells). */
+  staticDomain(v: number): number[] {
+    const m = this.m;
+    const pv = m.vars[v];
+    const size = pv.size;
+    const out: number[] = [];
+    for (let d = 0; d < m.D; d++) {
+      for (const s of m.startList[size]) {
+        const slot = d * m.P + s;
+        let ok = true;
+        for (let i = 0; ok && i < pv.members.length; i++) {
+          const ai = pv.members[i];
+          const a = m.allocs[ai];
+          for (let p = 0; ok && p < size; p++) {
+            if (m.allocOff[ai * m.N + slot + p] !== 0) {
+              ok = false;
+              break;
+            }
+            if (m.enforceAvailability) {
+              for (let ti = 0; ti < a.teachers.length; ti++) {
+                if (m.availability[a.teachers[ti] * m.N + slot + p] === 0) ok = false;
+              }
+            }
+            for (let ki = 0; ki < a.studentKeys.length; ki++) {
+              if (m.studentOff[a.studentKeys[ki] * m.N + slot + p] !== 0) ok = false;
+            }
+          }
+        }
+        if (ok) out.push(slot);
+      }
+    }
+    return out;
+  }
+
+  private sharesTeacher(v: number, u: number): boolean {
+    const m = this.m;
+    for (const ai of m.vars[v].members) {
+      for (const t of m.allocs[ai].teachers) {
+        for (const aj of m.vars[u].members) if (m.allocs[aj].teachers.includes(t)) return true;
+      }
+    }
+    return false;
+  }
+
+  private sharesKey(v: number, u: number): boolean {
+    const m = this.m;
+    for (const ai of m.vars[v].members) {
+      for (const k of m.allocs[ai].studentKeys) {
+        for (const aj of m.vars[u].members) if (m.allocs[aj].studentKeys.includes(k)) return true;
+      }
+    }
+    return false;
+  }
+
+  private usesRoomOf(v: number, u: number): boolean {
+    const m = this.m;
+    const pu = m.vars[u];
+    for (let i = 0; i < pu.members.length; i++) {
+      const room = this.varRooms[pu.roomOffset + i];
+      if (room < 0) continue;
+      for (const ai of m.vars[v].members) if (m.allocs[ai].roomCandidates.includes(room)) return true;
+    }
+    return false;
+  }
+
+  /** True when no teaching period lies in [from, to). */
+  private noTeachingBetween(from: number, to: number): boolean {
+    for (let p = from; p < to; p++) if (this.m.isTeaching[p]) return false;
+    return true;
+  }
+
+  /**
+   * Picks a placed, unlocked session whose removal helps `v` fit at (day, start), given the
+   * reason code returned by check(). Returns -1 when the reason cannot be fixed by ejecting.
+   */
+  findBlocker(v: number, day: number, start: number, code: number, locked: Uint8Array, rng: () => number): number {
+    const m = this.m;
+    const pv = m.vars[v];
+    const size = pv.size;
+    const cand: number[] = [];
+    const usable = (u: number): boolean => u !== v && locked[u] === 0 && this.varSlot[u] >= 0;
+    const onDay = (u: number): boolean => Math.floor(this.varSlot[u] / m.P) === day;
+    const overlaps = (u: number): boolean => {
+      if (!onDay(u)) return false;
+      const us = this.varSlot[u] - day * m.P;
+      return us < start + size && start < us + m.vars[u].size;
+    };
+    const hasTeacherIn = (u: number, set: Set<number>): boolean => {
+      for (const aj of m.vars[u].members) for (const t of m.allocs[aj].teachers) if (set.has(t)) return true;
+      return false;
+    };
+    switch (code) {
+      case R_TEACHER_BUSY:
+        for (const u of pv.neighbors) if (usable(u) && overlaps(u) && this.sharesTeacher(v, u)) cand.push(u);
+        break;
+      case R_STUDENTS_BUSY:
+        for (const u of pv.neighbors) if (usable(u) && overlaps(u) && this.sharesKey(v, u)) cand.push(u);
+        break;
+      case R_NO_ROOM:
+        for (let u = 0; u < m.vars.length; u++) if (usable(u) && overlaps(u) && this.usesRoomOf(v, u)) cand.push(u);
+        break;
+      case R_TEACHER_DAY_LIMIT:
+      case R_TEACHER_WEEK_LIMIT: {
+        const over = new Set<number>();
+        for (const ai of pv.members) {
+          for (const t of m.allocs[ai].teachers) {
+            if (code === R_TEACHER_DAY_LIMIT ? this.teacherDay[t * m.D + day] + size > m.teacherMaxDay[t] : this.teacherWeek[t] + size > m.teacherMaxWeek[t]) {
+              over.add(t);
+            }
+          }
+        }
+        for (const u of pv.neighbors) {
+          if (!usable(u) || (code === R_TEACHER_DAY_LIMIT && !onDay(u))) continue;
+          if (hasTeacherIn(u, over)) cand.push(u);
+        }
+        break;
+      }
+      case R_TEACHER_CONSEC:
+        for (const u of pv.neighbors) {
+          if (!usable(u) || !onDay(u) || !this.sharesTeacher(v, u)) continue;
+          const us = this.varSlot[u] - day * m.P;
+          const ue = us + m.vars[u].size;
+          const adjacent =
+            (ue <= start && this.noTeachingBetween(ue, start)) || (start + size <= us && this.noTeachingBetween(start + size, us));
+          if (adjacent) cand.push(u);
+        }
+        break;
+      case R_SESSION_LIMIT:
+        for (const ai of pv.members) {
+          if (this.allocDay[ai * m.D + day] < m.allocs[ai].maxPerDay) continue;
+          for (const u of m.varsByAlloc[ai]) if (usable(u) && onDay(u)) cand.push(u);
+        }
+        break;
+      default:
+        return -1;
+    }
+    if (cand.length === 0) return -1;
+    return cand[Math.floor(rng() * cand.length)];
+  }
+
+  /** Lists every limit that is exceeded in the current state (only possible after relaxing). */
+  auditRelaxations(): string[] {
+    const m = this.m;
+    const out: string[] = [];
+    const days = m.institution.config.workingDays;
+    for (let t = 0; t < m.T; t++) {
+      const name = m.teacherLabels[t];
+      if (m.enforceLoad) {
+        for (let d = 0; d < m.D; d++) {
+          const n = this.teacherDay[t * m.D + d];
+          if (n > m.teacherMaxDay[t]) out.push(`Flexible mode: ${name} teaches ${n} periods on ${days[d]} (daily limit ${m.teacherMaxDay[t]}).`);
+        }
+        if (this.teacherWeek[t] > m.teacherMaxWeek[t]) {
+          out.push(`Flexible mode: ${name} teaches ${this.teacherWeek[t]} periods this week (weekly limit ${m.teacherMaxWeek[t]}).`);
+        }
+        const limit = m.teacherMaxConsec[t];
+        if (limit === 1 || (m.strictConsec && limit < UNLIMITED)) {
+          for (let d = 0; d < m.D; d++) {
+            let run = 0;
+            let worst = 0;
+            for (let p = 0; p < m.P; p++) {
+              if (!m.isTeaching[p]) {
+                if (limit > 1) run = 0;
+                continue;
+              }
+              if (this.teacherOcc[t * m.N + d * m.P + p] !== 0) {
+                run++;
+                worst = Math.max(worst, run);
+              } else run = 0;
+            }
+            if (worst > limit) out.push(`Flexible mode: ${name} has ${worst} periods in a row on ${days[d]} (continuous limit ${limit}).`);
+          }
+        }
+      }
+    }
+    if (m.enforceSessionLimit) {
+      for (let ai = 0; ai < m.allocs.length; ai++) {
+        for (let d = 0; d < m.D; d++) {
+          if (this.allocDay[ai * m.D + d] > m.allocs[ai].maxPerDay) {
+            out.push(`Flexible mode: lesson \"${m.allocs[ai].id}\" has ${this.allocDay[ai * m.D + d]} sessions on ${days[d]} (limit ${m.allocs[ai].maxPerDay}).`);
+          }
+        }
+      }
+    }
+    return out;
   }
 
   /* ------------------------------ soft constraints ---------------------------- */
@@ -1150,7 +1391,13 @@ class Engine {
       for (const t of m.allocs[ai].teachers) teachers.add(m.teacherLabels[t]);
       for (const k of m.allocs[ai].studentKeys.slice(0, 2)) groups.add(m.keyLabels[k]);
     }
-    return `No feasible slot. Blocked by: ${parts.join('; ')}. Teachers: ${[...teachers].join(', ')}. Groups: ${[...groups].join(', ')}.`;
+    const notes: string[] = [];
+    for (const ai of pv.members) {
+      for (const t of m.allocs[ai].teachers) if (this.teacherNote[t]) notes.push(this.teacherNote[t]);
+      for (const k of m.allocs[ai].studentKeys) if (this.keyNote[k]) notes.push(this.keyNote[k]);
+    }
+    const bottleneck = notes.length > 0 ? ` Bottleneck: ${[...new Set(notes)].slice(0, 2).join(' ')}` : '';
+    return `No feasible slot. Blocked by: ${parts.join('; ')}. Teachers: ${[...teachers].join(', ')}. Groups: ${[...groups].join(', ')}.${bottleneck}`;
   }
 }
 
@@ -1189,6 +1436,8 @@ class HardSearch {
   private bestAssigned = -1;
   bestSlots: Int32Array;
   bestRooms: Int32Array;
+  /** performance.now() of the last time a better partial assignment was found. */
+  lastImproveAt = 0;
 
   constructor(engine: Engine, rng: () => number, restartNodeLimit: number) {
     this.e = engine;
@@ -1234,6 +1483,7 @@ class HardSearch {
     this.bestSlots.set(this.e.varSlot);
     this.bestRooms.set(this.e.varRooms);
     this.bestAssigned = this.assigned;
+    this.lastImproveAt = performance.now();
   }
 
   private pickVar(): number {
@@ -1243,9 +1493,8 @@ class HardSearch {
     let bestTie = -Infinity;
     for (let v = 0; v < m.vars.length; v++) {
       if (this.e.varSlot[v] >= 0 || this.skipped[v] !== 0) continue;
-      // Constrained / blocked / concession sessions first, refined by MRV and failure weights.
-      const prioBonus = 1 + m.vars[v].priority * 0.05;
-      const key = (this.domSize[v] / this.failWeight[v]) / prioBonus;
+      // MRV: smallest remaining domain; failure weights (learned across restarts) refine it.
+      const key = this.domSize[v] / this.failWeight[v];
       const pv = m.vars[v];
       const tie = pv.size * 100 + pv.members.length * 10 + this.rng();
       if (key < bestKey || (key === bestKey && tie > bestTie)) {
@@ -1262,7 +1511,11 @@ class HardSearch {
     const scored: { slot: number; score: number }[] = [];
     const base = v * m.N;
     for (let slot = 0; slot < m.N; slot++) {
-      if (this.domFlag[base + slot] !== 0) scored.push({ slot, score: this.e.valueHeuristic(v, slot) + this.rng() * 1.5 });
+      if (this.domFlag[base + slot] !== 0) {
+        // Solution-guided ordering: lean towards where the best partial timetable had this session.
+        const guide = this.bestSlots[v] === slot ? -2.5 : 0;
+        scored.push({ slot, score: this.e.valueHeuristic(v, slot) + this.rng() * 1.5 + guide });
+      }
     }
     scored.sort((a, b) => a.score - b.score);
     return scored.map((s) => s.slot);
@@ -1381,9 +1634,373 @@ class HardSearch {
     this.needDescend = true;
     this.restarts++;
     this.nodesSinceRestart = 0;
-    this.restartLimit = Math.ceil(this.restartLimit * 1.4);
+    this.restartLimit = Math.min(60000, Math.ceil(this.restartLimit * 1.3));
     return true;
   }
+}
+
+/* ========================================================================== */
+/*  Repair phase: ejection chains with a tabu list                            */
+/* ========================================================================== */
+
+const MAX_EJECT = 4;
+
+/**
+ * Forces every unplaced session into the slot where it displaces the fewest other sessions,
+ * then tries to re-insert the displaced sessions elsewhere. Re-inserting a displaced session
+ * may itself displace nothing (it only takes free slots), so each move keeps the timetable
+ * hard-feasible; sessions that find no free slot join the pool of unplaced sessions and are
+ * handled in a later iteration. A tabu list forbids immediately moving a session back.
+ */
+class EjectionRepair {
+  private readonly e: Engine;
+  private readonly m: Model;
+  private readonly rng: () => number;
+  private readonly locked: Uint8Array;
+  private readonly dom: (number[] | null)[];
+  private readonly dead: Uint8Array;
+  private readonly tabu: Int32Array;
+  private readonly fail: Float64Array;
+  private readonly ejV: number[] = [];
+  private readonly ejSlot: number[] = [];
+  private readonly ejRooms: Int32Array[] = [];
+  private nEj = 0;
+  private iter = 0;
+  private lastImprove = 0;
+  private bestUnplaced = 0;
+  private readonly bestSlots: Int32Array;
+  private readonly bestRooms: Int32Array;
+  moves = 0;
+
+  constructor(engine: Engine, rng: () => number, locked: Uint8Array) {
+    this.e = engine;
+    this.m = engine.m;
+    this.rng = rng;
+    this.locked = locked;
+    const V = this.m.vars.length;
+    this.dom = new Array<number[] | null>(V).fill(null);
+    this.dead = new Uint8Array(V);
+    this.tabu = new Int32Array(V * this.m.N);
+    this.fail = new Float64Array(V).fill(1);
+    for (let i = 0; i < MAX_EJECT; i++) this.ejRooms.push(new Int32Array(this.m.maxMembers));
+    for (let v = 0; v < V; v++) if (this.domOf(v).length === 0) this.dead[v] = 1;
+    this.bestSlots = new Int32Array(engine.varSlot);
+    this.bestRooms = new Int32Array(engine.varRooms);
+    this.bestUnplaced = this.remaining();
+  }
+
+  private domOf(v: number): number[] {
+    let d = this.dom[v];
+    if (d === null) {
+      d = this.e.staticDomain(v);
+      this.dom[v] = d;
+    }
+    return d;
+  }
+
+  /** Number of unplaced sessions that could be placed at all (static domain not empty). */
+  remaining(): number {
+    let n = 0;
+    for (let v = 0; v < this.m.vars.length; v++) if (this.e.varSlot[v] < 0 && this.dead[v] === 0) n++;
+    return n;
+  }
+
+  private undoEject(): void {
+    for (let i = this.nEj - 1; i >= 0; i--) this.e.placeWithRooms(this.ejV[i], this.ejSlot[i], this.ejRooms[i]);
+    this.nEj = 0;
+  }
+
+  /**
+   * Ejects blockers until `v` fits at `slot`. Returns the number of ejected sessions (they stay
+   * ejected, rooms for `v` are in the engine scratch), or -1 (everything restored).
+   */
+  private tryEject(v: number, slot: number): number {
+    const e = this.e;
+    const m = this.m;
+    const day = Math.floor(slot / m.P);
+    const start = slot - day * m.P;
+    this.nEj = 0;
+    for (;;) {
+      const code = e.check(v, day, start);
+      if (code === OK) return this.nEj;
+      if (this.nEj >= MAX_EJECT) break;
+      const b = e.findBlocker(v, day, start, code, this.locked, this.rng);
+      if (b < 0) break;
+      const pb = m.vars[b];
+      const buf = this.ejRooms[this.nEj];
+      for (let i = 0; i < pb.members.length; i++) buf[i] = e.varRooms[pb.roomOffset + i];
+      this.ejV[this.nEj] = b;
+      this.ejSlot[this.nEj] = e.varSlot[b];
+      this.nEj++;
+      e.unplace(b);
+    }
+    this.undoEject();
+    return -1;
+  }
+
+  /** Puts a displaced session back into its best free slot (never the slot it was just ejected from). */
+  private reinsert(u: number): boolean {
+    const e = this.e;
+    const m = this.m;
+    let bestSlot = -1;
+    let bestScore = Infinity;
+    for (const slot of this.domOf(u)) {
+      if (this.tabu[u * m.N + slot] > this.iter) continue;
+      const day = Math.floor(slot / m.P);
+      if (e.check(u, day, slot - day * m.P) !== OK) continue;
+      const score = e.valueHeuristic(u, slot) + this.rng() * 0.5;
+      if (score < bestScore) {
+        bestScore = score;
+        bestSlot = slot;
+      }
+    }
+    if (bestSlot < 0) return false;
+    const day = Math.floor(bestSlot / m.P);
+    e.check(u, day, bestSlot - day * m.P);
+    e.place(u, bestSlot);
+    return true;
+  }
+
+  /** One repair move. Returns 'done' when nothing placeable is left unplaced. */
+  step(): 'done' | 'continue' {
+    const e = this.e;
+    const m = this.m;
+    const pool: number[] = [];
+    for (let v = 0; v < m.vars.length; v++) if (e.varSlot[v] < 0 && this.dead[v] === 0) pool.push(v);
+    if (pool.length === 0) return 'done';
+    this.iter++;
+
+    // Pick a session to force in; sessions that failed more often are tried more often.
+    let total = 0;
+    for (const u of pool) total += this.fail[u];
+    let x = this.rng() * total;
+    let v = pool[0];
+    for (const u of pool) {
+      x -= this.fail[u];
+      if (x <= 0) {
+        v = u;
+        break;
+      }
+    }
+
+    // Find the cheapest slot(s): fewest ejected sessions.
+    let bestCost = Infinity;
+    const best: number[] = [];
+    for (const slot of this.domOf(v)) {
+      const cost = this.tryEject(v, slot);
+      if (cost < 0) continue;
+      this.undoEject();
+      if (cost > 0 && this.tabu[v * m.N + slot] > this.iter) continue;
+      if (cost < bestCost) {
+        bestCost = cost;
+        best.length = 0;
+        best.push(slot);
+      } else if (cost === bestCost) best.push(slot);
+    }
+    if (best.length === 0 || (bestCost > 2 && this.rng() < 0.6)) {
+      this.fail[v] += 1;
+      return this.afterMove();
+    }
+
+    const slot = best[Math.floor(this.rng() * best.length)];
+    if (this.tryEject(v, slot) < 0) {
+      this.fail[v] += 1;
+      return this.afterMove();
+    }
+    e.place(v, slot);
+    this.moves++;
+    const tenure = 8 + Math.floor(this.rng() * 10);
+    const n = this.nEj;
+    const order: number[] = [];
+    for (let i = 0; i < n; i++) {
+      order.push(this.ejV[i]);
+      this.tabu[this.ejV[i] * m.N + this.ejSlot[i]] = this.iter + tenure;
+    }
+    for (let i = order.length - 1; i > 0; i--) {
+      const j = Math.floor(this.rng() * (i + 1));
+      [order[i], order[j]] = [order[j], order[i]];
+    }
+    this.nEj = 0;
+    for (const u of order) if (!this.reinsert(u)) this.fail[u] += 1;
+    return this.afterMove();
+  }
+
+  private afterMove(): 'done' | 'continue' {
+    const left = this.remaining();
+    if (left === 0) {
+      this.saveBest(0);
+      return 'done';
+    }
+    if (left < this.bestUnplaced) {
+      this.saveBest(left);
+      this.lastImprove = this.iter;
+    } else if (this.iter - this.lastImprove > 2500) {
+      // Stuck on a plateau: go back to the best state seen and keep exploring from there.
+      this.e.loadSnapshot(this.bestSlots, this.bestRooms);
+      this.tabu.fill(0);
+      this.lastImprove = this.iter;
+    }
+    return 'continue';
+  }
+
+  private saveBest(left: number): void {
+    this.bestUnplaced = left;
+    this.bestSlots.set(this.e.varSlot);
+    this.bestRooms.set(this.e.varRooms);
+  }
+
+  /** Leaves the engine in the best state seen. */
+  finish(): void {
+    if (this.remaining() > this.bestUnplaced) this.e.loadSnapshot(this.bestSlots, this.bestRooms);
+  }
+}
+
+/* ========================================================================== */
+/*  Feasibility analysis (capacity + bipartite matching)                      */
+/* ========================================================================== */
+
+/** Size of a maximum matching of units onto cells (Kuhn's algorithm). */
+function maxMatching(units: number[][], cellCount: number): number {
+  const owner = new Int32Array(cellCount).fill(-1);
+  const seen = new Uint8Array(cellCount);
+  const augment = (u: number): boolean => {
+    for (const c of units[u]) {
+      if (seen[c] !== 0) continue;
+      seen[c] = 1;
+      if (owner[c] < 0 || augment(owner[c])) {
+        owner[c] = u;
+        return true;
+      }
+    }
+    return false;
+  };
+  let size = 0;
+  for (let u = 0; u < units.length; u++) {
+    seen.fill(0);
+    if (augment(u)) size++;
+  }
+  return size;
+}
+
+/**
+ * Looks for provable overloads before any search starts. Returns warnings; `Infeasible:` lines
+ * name the teacher / class whose load can never fit, `Tight:` lines the nearly full ones.
+ * Also fills engine.teacherNote / keyNote so unplaced lessons can name their bottleneck.
+ */
+function analyzeFeasibility(engine: Engine): string[] {
+  const m = engine.m;
+  const out: string[] = [];
+  const days = m.institution.config.workingDays;
+  const doms: number[][] = [];
+  const covered: number[][] = [];
+  for (let v = 0; v < m.vars.length; v++) {
+    const dom = engine.staticDomain(v);
+    doms.push(dom);
+    const set = new Set<number>();
+    for (const slot of dom) for (let p = 0; p < m.vars[v].size; p++) set.add(slot + p);
+    covered.push([...set]);
+  }
+  const unitsFor = (vs: number[]): { units: number[][]; load: number; cells: Set<number> } => {
+    const units: number[][] = [];
+    const cells = new Set<number>();
+    let load = 0;
+    for (const v of vs) {
+      load += m.vars[v].size;
+      for (const c of covered[v]) cells.add(c);
+      for (let i = 0; i < m.vars[v].size; i++) units.push(covered[v]);
+    }
+    return { units, load, cells };
+  };
+
+  const tight: { ratio: number; text: string }[] = [];
+  engine.teacherNote = new Array<string>(m.T).fill('');
+  engine.keyNote = new Array<string>(m.S).fill('');
+
+  /* ------------------------------- teachers -------------------------------- */
+  const teacherVars: number[][] = Array.from({ length: m.T }, () => []);
+  const keyVars: number[][] = Array.from({ length: m.S }, () => []);
+  for (const pv of m.vars) {
+    const ts = new Set<number>();
+    const ks = new Set<number>();
+    for (const ai of pv.members) {
+      for (const t of m.allocs[ai].teachers) ts.add(t);
+      for (const k of m.allocs[ai].studentKeys) ks.add(k);
+    }
+    for (const t of ts) teacherVars[t].push(pv.index);
+    for (const k of ks) keyVars[k].push(pv.index);
+  }
+  for (let t = 0; t < m.T; t++) {
+    if (teacherVars[t].length === 0) continue;
+    const { units, load, cells } = unitsFor(teacherVars[t]);
+    const limit = m.teacherMaxConsec[t];
+    const consecRule = m.enforceLoad && (limit === 1 || (m.strictConsec && limit < UNLIMITED));
+    let capacity = 0;
+    const dayCaps: number[] = [];
+    for (let d = 0; d < m.D; d++) {
+      let open = 0;
+      let run = 0;
+      let usable = 0;
+      const endRun = (): void => {
+        usable += run - Math.floor(run / (limit + 1));
+        run = 0;
+      };
+      for (let p = 0; p < m.P; p++) {
+        if (!m.isTeaching[p]) {
+          if (consecRule && limit > 1) endRun();
+          continue;
+        }
+        if (cells.has(d * m.P + p)) {
+          open++;
+          run++;
+        } else if (consecRule) endRun();
+      }
+      if (consecRule) endRun();
+      let cap = consecRule ? usable : open;
+      if (m.enforceLoad) cap = Math.min(cap, m.teacherMaxDay[t]);
+      dayCaps.push(cap);
+      capacity += cap;
+    }
+    if (m.enforceLoad) capacity = Math.min(capacity, m.teacherMaxWeek[t]);
+    const name = m.teacherLabels[t];
+    if (load > capacity) {
+      const parts = dayCaps.map((c, d) => `${days[d]} ${c}`).join(', ');
+      out.push(`Infeasible: ${name} has ${load} periods assigned but at most ${capacity} can ever be placed (per day: ${parts}). Reduce ${name}'s periods by ${load - capacity}, open more slots, or raise Max/Day, Max/Week or Max Continuous.`);
+      engine.teacherNote[t] = `${name} is overloaded (${load} assigned, only ${capacity} possible).`;
+      continue;
+    }
+    const matched = maxMatching(units, m.N);
+    if (matched < units.length) {
+      out.push(`Infeasible: only ${matched} of ${units.length} periods of ${name} can be given distinct slots once class off-periods and subject period rules are applied.`);
+      engine.teacherNote[t] = `${name} cannot fit all periods (${matched} of ${units.length}).`;
+      continue;
+    }
+    const ratio = capacity > 0 ? load / capacity : 0;
+    if (ratio >= 0.9) {
+      tight.push({ ratio, text: `Tight: ${name} uses ${load} of ${capacity} possible periods (${Math.round(ratio * 100)}%).` });
+      if (ratio >= 0.95) engine.teacherNote[t] = `${name} is almost fully booked (${load} of ${capacity}).`;
+    }
+  }
+
+  /* ------------------------------ student groups --------------------------- */
+  for (let k = 0; k < m.S; k++) {
+    if (keyVars[k].length === 0) continue;
+    const { units, load, cells } = unitsFor(keyVars[k]);
+    const name = m.keyLabels[k];
+    if (load > cells.size) {
+      out.push(`Infeasible: ${name} has ${load} periods but only ${cells.size} usable slots after disabled periods, teacher availability and subject rules.`);
+      engine.keyNote[k] = `${name} has ${load} periods for only ${cells.size} usable slots.`;
+      continue;
+    }
+    const matched = maxMatching(units, m.N);
+    if (matched < units.length) {
+      out.push(`Infeasible: only ${matched} of ${units.length} periods of ${name} can get distinct slots (teacher availability and subject rules overlap too little).`);
+      engine.keyNote[k] = `${name} can fit only ${matched} of ${units.length} periods.`;
+    }
+  }
+
+  tight.sort((a, b) => b.ratio - a.ratio);
+  for (const t of tight.slice(0, 6)) out.push(t.text);
+  return out;
 }
 
 /** Places still-unplaced sessions at their best feasible slot (no backtracking). */
@@ -1391,7 +2008,7 @@ function greedyInsert(engine: Engine, rng: () => number): number {
   const m = engine.m;
   const pending: number[] = [];
   for (let v = 0; v < m.vars.length; v++) if (engine.varSlot[v] < 0) pending.push(v);
-  pending.sort((a, b) => m.vars[b].priority - m.vars[a].priority || m.vars[b].size - m.vars[a].size || m.vars[b].members.length - m.vars[a].members.length);
+  pending.sort((a, b) => m.vars[b].size - m.vars[a].size || m.vars[b].members.length - m.vars[a].members.length);
   let placed = 0;
   for (const v of pending) {
     let bestSlot = -1;
@@ -1472,6 +2089,8 @@ async function solve(req: SolveRequest): Promise<SolveResult> {
   const warnings = [...built.warnings];
   const engine = new Engine(model);
   const lockedVar = new Uint8Array(model.vars.length);
+  model.strictConsec = flagOpt(opts, req.institution.config, 'strictConsecutive');
+  const flexible = flagOpt(opts, req.institution.config, 'flexibleFallback');
   emit('Preparing model', true, 0);
 
   // Pin locked slots.
@@ -1527,6 +2146,11 @@ async function solve(req: SolveRequest): Promise<SolveResult> {
     lockedVar[v] = 1;
   }
 
+  /* ---------------------- 1b. feasibility analysis ---------------------------- */
+  const feasibility = analyzeFeasibility(engine);
+  warnings.push(...feasibility);
+  const provenInfeasible = feasibility.some((w) => w.startsWith('Infeasible:'));
+
   /* ------------------------ 2. hard constraints (search) ---------------------- */
   phase = 'hard';
   const hardStart = performance.now();
@@ -1534,7 +2158,11 @@ async function solve(req: SolveRequest): Promise<SolveResult> {
   search.initDomains();
   let solved = search.remaining === 0;
   let exhausted = false;
+  let stagnated = false;
   const hardDeadline = hardStart + opts.hardTimeLimitMs;
+  // Backtracking that has not improved for this long is handed over to the ejection-chain repair.
+  // A provably over-capacity instance cannot be solved by search, so hand over almost at once.
+  const stagnationMs = provenInfeasible ? 1500 : Math.max(2000, Math.round(opts.hardTimeLimitMs * 0.15));
 
   while (!solved && !exhausted && !stopRequested) {
     const sliceEnd = performance.now() + 30;
@@ -1549,20 +2177,25 @@ async function solve(req: SolveRequest): Promise<SolveResult> {
     else if (status === 'failed') exhausted = true;
     if (solved || exhausted) break;
     if (performance.now() >= hardDeadline) break;
+    if (performance.now() - search.lastImproveAt > stagnationMs) {
+      stagnated = true;
+      break;
+    }
     emit(`Backtracking: ${search.remaining} sessions left`);
     await yieldToEventLoop();
   }
 
+  let hardOutcome = '';
   if (!solved) {
     // Over-constrained / out of time / stopped: keep the best partial assignment found.
     engine.loadSnapshot(search.bestSlots, search.bestRooms);
-    warnings.push(
-      exhausted
-        ? 'The search proved that not every session can be placed with the current hard constraints; the best partial timetable is returned.'
-        : stopRequested
-          ? 'Stopped before every session was placed; the best partial timetable is returned.'
-          : 'The hard-constraint search ran out of time; the best partial timetable is returned.',
-    );
+    hardOutcome = exhausted
+      ? 'The search proved that not every session can be placed with the current hard constraints'
+      : stopRequested
+        ? 'Stopped before every session was placed'
+        : stagnated
+          ? 'Backtracking stopped improving'
+          : 'The hard-constraint search ran out of time';
   }
   const hardPhaseMs = Math.round(performance.now() - hardStart);
 
@@ -1571,6 +2204,62 @@ async function solve(req: SolveRequest): Promise<SolveResult> {
   const repaired = greedyInsert(engine, rng);
   if (repaired > 0 && !solved) warnings.push(`Greedy repair placed ${repaired} additional session(s).`);
   emit('Repairing unplaced sessions', true);
+
+  let ejectionMoves = 0;
+  const runEjection = async (budgetMs: number, label: string): Promise<void> => {
+    const repair = new EjectionRepair(engine, rng, lockedVar);
+    if (repair.remaining() === 0) return;
+    const deadline = performance.now() + budgetMs;
+    let status: 'done' | 'continue' = 'continue';
+    while (status === 'continue' && !stopRequested && performance.now() < deadline) {
+      const sliceEnd = performance.now() + 30;
+      while (status === 'continue') {
+        status = repair.step();
+        if (status === 'continue' && performance.now() >= sliceEnd) break;
+      }
+      if (status === 'continue') {
+        emit(`${label}: ${repair.remaining()} sessions left`);
+        await yieldToEventLoop();
+      }
+    }
+    repair.finish();
+    ejectionMoves += repair.moves;
+  };
+
+  const strictLeft = (): number => model.vars.length - engine.placedCount();
+  if (!stopRequested && strictLeft() > 0) {
+    const repairLimitMs = numOpt(opts, 'repairTimeLimitMs', 15000);
+    // When the instance is provably over-capacity a long repair cannot succeed; keep it short.
+    await runEjection(provenInfeasible || exhausted ? Math.min(repairLimitMs, 5000) : repairLimitMs, 'Repairing');
+    const after = greedyInsert(engine, rng);
+    if (after > 0) warnings.push(`Greedy repair placed ${after} additional session(s).`);
+  }
+
+  // Optional flexible fallback: relax the least important teacher rules one step at a time.
+  let flexUsed = false;
+  if (flexible && !stopRequested && strictLeft() > 0) {
+    const stages = [1 << R_TEACHER_CONSEC, 1 << R_SESSION_LIMIT, 1 << R_TEACHER_DAY_LIMIT, 1 << R_TEACHER_WEEK_LIMIT];
+    let mask = 0;
+    for (const bit of stages) {
+      mask |= bit;
+      engine.relax = mask;
+      flexUsed = true;
+      greedyInsert(engine, rng);
+      if (strictLeft() > 0 && !stopRequested) await runEjection(3000, 'Flexible repair');
+      if (strictLeft() === 0 || stopRequested) break;
+    }
+    engine.relax = 0;
+  }
+
+  if (hardOutcome) {
+    if (flexUsed) {
+      warnings.push(`${hardOutcome}, and strict repair could not place every session; flexible mode relaxed teacher rules (listed below).`);
+    } else if (strictLeft() === 0) {
+      warnings.push(`${hardOutcome}; the ejection-chain repair then placed every session (${ejectionMoves} moves).`);
+    } else {
+      warnings.push(`${hardOutcome}; the best partial timetable is returned.`);
+    }
+  }
 
   /* --------------------------- 4. simulated annealing ------------------------- */
   phase = 'soft';
@@ -1695,6 +2384,14 @@ async function solve(req: SolveRequest): Promise<SolveResult> {
   phase = 'finalizing';
   const repairedAfter = greedyInsert(engine, rng);
   if (repairedAfter > 0) warnings.push(`${repairedAfter} previously unplaced session(s) fit after optimisation and were added.`);
+  if (!stopRequested && strictLeft() > 0) await runEjection(3000, 'Final repair');
+  if (flexUsed) {
+    const audit = engine.auditRelaxations();
+    if (audit.length > 0) {
+      warnings.push(`Flexible mode relaxed ${audit.length} rule(s) so that every session fits:`);
+      warnings.push(...audit.slice(0, 25));
+    }
+  }
 
   const breakdown = engine.computeBreakdown();
   bestSoft = breakdown.total;
