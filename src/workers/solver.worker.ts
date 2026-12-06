@@ -135,6 +135,8 @@ interface PAlloc {
 }
 
 interface PVar {
+  /** Higher = more restricted by blocking / off-slots / concessions; placed first. */
+  priority: number;
   index: number;
   id: string;
   /** Allocation indices placed together (1 member, or several for parallel blocks). */
@@ -559,6 +561,7 @@ function buildModel(inst: Institution): BuildResult {
       sessionIndex,
       blockId,
       roomOffset,
+      priority: 0,
       memberOrder: members.map((_, i) => i).sort((x, y) => allocs[members[x]].roomCandidates.length - allocs[members[y]].roomCandidates.length),
       neighbors: new Int32Array(0),
     });
@@ -1240,8 +1243,9 @@ class HardSearch {
     let bestTie = -Infinity;
     for (let v = 0; v < m.vars.length; v++) {
       if (this.e.varSlot[v] >= 0 || this.skipped[v] !== 0) continue;
-      // MRV: smallest remaining domain; failure weights (learned across restarts) refine it.
-      const key = this.domSize[v] / this.failWeight[v];
+      // Constrained / blocked / concession sessions first, refined by MRV and failure weights.
+      const prioBonus = 1 + m.vars[v].priority * 0.05;
+      const key = (this.domSize[v] / this.failWeight[v]) / prioBonus;
       const pv = m.vars[v];
       const tie = pv.size * 100 + pv.members.length * 10 + this.rng();
       if (key < bestKey || (key === bestKey && tie > bestTie)) {
@@ -1387,7 +1391,7 @@ function greedyInsert(engine: Engine, rng: () => number): number {
   const m = engine.m;
   const pending: number[] = [];
   for (let v = 0; v < m.vars.length; v++) if (engine.varSlot[v] < 0) pending.push(v);
-  pending.sort((a, b) => m.vars[b].size - m.vars[a].size || m.vars[b].members.length - m.vars[a].members.length);
+  pending.sort((a, b) => m.vars[b].priority - m.vars[a].priority || m.vars[b].size - m.vars[a].size || m.vars[b].members.length - m.vars[a].members.length);
   let placed = 0;
   for (const v of pending) {
     let bestSlot = -1;
