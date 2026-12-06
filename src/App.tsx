@@ -690,7 +690,7 @@ function diagnoseInstitution(inst: Institution, rawReason: string): DiagnosticRe
     solutions.push('Add more teachers or raise Max/Week / Max/Day limits in Concessions.');
   }
 
-  const blocking = issues.length > 0;
+  const blocking = false;
   if (!blocking) {
     const constrained = inst.teachers
       .filter(
