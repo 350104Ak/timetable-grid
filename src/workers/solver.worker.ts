@@ -16,6 +16,15 @@
  *     are computed incrementally from the affected teacher / student / allocation rows.
  *     Pinned (locked) sessions are never moved.
  *
+ * Period restrictions (read from `institution.config`, written by the app):
+ *   - classOffCells:   { [classId]: number[] }   cells (day * periodCount + period) where the
+ *                      class has NO lesson (disabled period/day, period that exists only for
+ *                      other classes). Applies to the class and all of its sub-batches.
+ *   - subjectOffCells: { [subjectId]: number[] } cells where the subject may NOT be taught
+ *                      (subject-wise "assigned period" rules).
+ * Both are hard constraints. If the institution has no rooms at all, lessons are placed
+ * without a room (roomId = "").
+ *
  * Variables are "sessions": one placement of `blockSize` consecutive periods. A session of
  * a parallel block (elective group / lab rotation) has several members that are placed at
  * the same time. Domain value = slot index (day * periodCount + startPeriod); rooms are
@@ -63,6 +72,8 @@ const R_TEACHER_WEEK_LIMIT = 6;
 const R_SESSION_LIMIT = 7;
 const R_NO_ROOM = 8;
 const R_TEACHER_CONSEC = 9;
+const R_CLASS_OFF = 10;
+const R_SUBJECT_OFF = 11;
 const REASON_LABELS: Record<number, string> = {
   [R_SLOT]: 'invalid block position',
   [R_TEACHER_UNAVAILABLE]: 'teacher unavailable',
@@ -73,6 +84,8 @@ const REASON_LABELS: Record<number, string> = {
   [R_SESSION_LIMIT]: 'too many sessions of this lesson that day',
  [R_NO_ROOM]: 'no free compatible room',
  [R_TEACHER_CONSEC]: 'teacher consecutive period limit reached',
+  [R_CLASS_OFF]: 'period not available for this class (disabled or class-specific period)',
+  [R_SUBJECT_OFF]: 'subject is restricted to other periods',
 };
 const UNLIMITED = 1_000_000;
 
@@ -150,6 +163,12 @@ interface Model {
   startOk: boolean[][];
   startList: number[][];
   availability: Uint8Array;
+  /** studentOff[key * N + cell] = 1: the student group has no lesson in this cell. */
+  studentOff: Uint8Array;
+  /** allocOff[alloc * N + cell] = 1: this allocation may not be placed in this cell. */
+  allocOff: Uint8Array;
+  /** True when the institution defines no rooms: lessons are placed without a room. */
+  noRooms: boolean;
   teacherMaxDay: Int32Array;
   teacherMaxWeek: Int32Array;
   teacherMaxConsec: Int32Array;
@@ -182,6 +201,18 @@ interface BuildResult {
   model: Model | null;
   errors: string[];
   warnings: string[];
+}
+
+/** Reads `config[name]` as { id: cell[] }; invalid entries are dropped. */
+function readCellMap(cfg: unknown, name: string): Record<string, number[]> {
+  const raw = (cfg as Record<string, unknown>)[name];
+  const out: Record<string, number[]> = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  for (const [id, cells] of Object.entries(raw as Record<string, unknown>)) {
+    if (!Array.isArray(cells)) continue;
+    out[id] = cells.filter((c): c is number => typeof c === 'number' && Number.isInteger(c) && c >= 0);
+  }
+  return out;
 }
 
 function buildModel(inst: Institution): BuildResult {
@@ -282,6 +313,21 @@ function buildModel(inst: Institution): BuildResult {
   for (let i = 0; i < C; i++) effectiveKeys[i] = [i, ...classBatchKeys[i]];
   for (let k = C; k < S; k++) effectiveKeys[k] = keyOfBatchClass[k] >= 0 ? [k, keyOfBatchClass[k]] : [k];
 
+  // Cells in which a class (and its sub-batches) has no lesson.
+  const studentOff = new Uint8Array(Math.max(1, S * N));
+  for (const [classId, cells] of Object.entries(readCellMap(cfg, 'classOffCells'))) {
+    const ci = classIdx.get(classId);
+    if (ci === undefined) {
+      warnings.push(`Period restriction refers to unknown class "${classId}"; ignored.`);
+      continue;
+    }
+    const keys = [ci, ...classBatchKeys[ci]];
+    for (const cell of cells) {
+      if (cell >= N) continue;
+      for (const k of keys) studentOff[k * N + cell] = 1;
+    }
+  }
+
   /* --------------------------------- rooms ---------------------------------- */
   const roomIdx = new Map<string, number>();
   inst.rooms.forEach((r, i) => {
@@ -379,7 +425,10 @@ function buildModel(inst: Institution): BuildResult {
     // Room candidates.
     const requiredType: RoomType = al.requiredRoomType ?? subject.requiredRoomType;
     let roomCandidates: number[] = [];
-    if (al.fixedRoomId !== undefined) {
+    if (R === 0) {
+      // No rooms defined at all: the lesson is placed without a room.
+      if (al.fixedRoomId !== undefined) warnings.push(`${label} names a fixed room but no rooms exist; the room is ignored.`);
+    } else if (al.fixedRoomId !== undefined) {
       const fr = roomIdx.get(al.fixedRoomId);
       if (fr === undefined) {
         errors.push(`${label} references unknown fixed room "${al.fixedRoomId}".`);
@@ -400,7 +449,7 @@ function buildModel(inst: Institution): BuildResult {
         return diff !== 0 ? diff : a - b;
       });
     }
-    if (roomCandidates.length === 0) {
+    if (R > 0 && roomCandidates.length === 0) {
       errors.push(`${label} has no compatible room (needs ${requiredType} for ${studentCount} students).`);
       continue;
     }
@@ -427,6 +476,18 @@ function buildModel(inst: Institution): BuildResult {
     });
   }
   if (errors.length > 0) return { model: null, errors, warnings };
+
+  // Subject-wise period restrictions become per-allocation off cells.
+  const allocOff = new Uint8Array(Math.max(1, allocs.length * N));
+  const subjectOff = readCellMap(cfg, 'subjectOffCells');
+  for (const subjectId of Object.keys(subjectOff)) {
+    if (!subjectMap.has(subjectId)) warnings.push(`Subject period restriction refers to unknown subject "${subjectId}"; ignored.`);
+  }
+  for (const a of allocs) {
+    const cells = subjectOff[a.subjectId];
+    if (!cells) continue;
+    for (const cell of cells) if (cell < N) allocOff[a.index * N + cell] = 1;
+  }
 
   /* ----------------------------- parallel blocks ----------------------------- */
   const blockMembers = new Map<string, number[]>();
@@ -580,6 +641,9 @@ function buildModel(inst: Institution): BuildResult {
     startOk,
     startList,
     availability,
+    studentOff,
+    allocOff,
+    noRooms: R === 0,
     teacherMaxDay,
     teacherMaxWeek,
     teacherMaxConsec,
@@ -630,6 +694,8 @@ class Engine {
   private readonly roomStamp: Int32Array;
   private stamp = 0;
   private readonly scratchOcc: Uint8Array;
+  /** Per-period flag for the scan in progress: 1 = the group has no lesson here by rule (not a gap). */
+  private readonly scratchSkip: Uint8Array;
   private gapOut = 0;
   private overOut = 0;
   private readonly rowSet = new Set<number>();
@@ -648,6 +714,7 @@ class Engine {
     this.scratchRooms = new Int32Array(m.maxMembers);
     this.roomStamp = new Int32Array(Math.max(1, m.R));
     this.scratchOcc = new Uint8Array(m.P);
+    this.scratchSkip = new Uint8Array(m.P);
   }
 
   reset(): void {
@@ -679,6 +746,9 @@ class Engine {
       const ai = pv.members[i];
       const a = m.allocs[ai];
       if (m.enforceSessionLimit && this.allocDay[ai * m.D + day] >= a.maxPerDay) return R_SESSION_LIMIT;
+      for (let p = 0; p < size; p++) {
+        if (m.allocOff[ai * m.N + slot + p] !== 0) return R_SUBJECT_OFF;
+      }
 
       for (let ti = 0; ti < a.teachers.length; ti++) {
         const t = a.teachers[ti];
@@ -717,6 +787,9 @@ class Engine {
       for (let ki = 0; ki < a.studentKeys.length; ki++) {
         const base = a.studentKeys[ki] * m.N + slot;
         for (let p = 0; p < size; p++) {
+          if (m.studentOff[base + p] !== 0) return R_CLASS_OFF;
+        }
+        for (let p = 0; p < size; p++) {
           if (this.studentOcc[base + p] !== 0) return R_STUDENTS_BUSY;
         }
       }
@@ -735,6 +808,10 @@ class Engine {
   private assignRooms(v: number, slot: number, size: number, forced: Int32Array | null): boolean {
     const m = this.m;
     const pv = m.vars[v];
+    if (m.noRooms) {
+      for (let mi = 0; mi < pv.members.length; mi++) this.scratchRooms[mi] = -1;
+      return true;
+    }
     this.stamp++;
     for (let oi = 0; oi < pv.memberOrder.length; oi++) {
       const mi = pv.memberOrder[oi];
@@ -796,8 +873,11 @@ class Engine {
         const base = a.studentKeys[ki] * m.N + slot;
         for (let p = 0; p < size; p++) this.studentOcc[base + p] += delta;
       }
-      const rbase = this.varRooms[pv.roomOffset + i] * m.N + slot;
-      for (let p = 0; p < size; p++) this.roomOcc[rbase + p] += delta;
+      const room = this.varRooms[pv.roomOffset + i];
+      if (room >= 0) {
+        const rbase = room * m.N + slot;
+        for (let p = 0; p < size; p++) this.roomOcc[rbase + p] += delta;
+      }
       this.allocDay[ai * m.D + day] += delta;
     }
   }
@@ -879,7 +959,8 @@ class Engine {
       }
     }
     let gaps = 0;
-    if (first >= 0) for (let p = first; p <= last; p++) if (m.isTeaching[p] && occ[p] === 0) gaps++;
+    const skip = this.scratchSkip;
+    if (first >= 0) for (let p = first; p <= last; p++) if (m.isTeaching[p] && occ[p] === 0 && skip[p] === 0) gaps++;
     let run = 0;
     let over = 0;
     for (let p = 0; p < m.P; p++) {
@@ -895,7 +976,10 @@ class Engine {
   private scanTeacher(t: number, day: number): void {
     const m = this.m;
     const base = t * m.N + day * m.P;
-    for (let p = 0; p < m.P; p++) this.scratchOcc[p] = m.isTeaching[p] && this.teacherOcc[base + p] !== 0 ? 1 : 0;
+    for (let p = 0; p < m.P; p++) {
+      this.scratchOcc[p] = m.isTeaching[p] && this.teacherOcc[base + p] !== 0 ? 1 : 0;
+      this.scratchSkip[p] = 0;
+    }
     this.finishScan(m.teacherMaxConsec[t]);
   }
 
@@ -914,6 +998,8 @@ class Engine {
         }
       }
       this.scratchOcc[p] = o;
+      // A period switched off for this class (disabled day / not its period) is not a free-period gap.
+      this.scratchSkip[p] = m.studentOff[k * m.N + dayBase + p];
     }
     this.finishScan(m.studentMaxConsec);
   }
@@ -1632,7 +1718,7 @@ async function solve(req: SolveRequest): Promise<SolveResult> {
         day,
         startPeriod: start,
         length: pv.size,
-        roomId: model.roomIds[engine.varRooms[pv.roomOffset + i]],
+        roomId: engine.varRooms[pv.roomOffset + i] >= 0 ? model.roomIds[engine.varRooms[pv.roomOffset + i]] : '',
         teacherIds: [...alloc.teacherIds],
         classIds: [...alloc.target.classIds],
         subBatchIds: [...alloc.target.subBatchIds],

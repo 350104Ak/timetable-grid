@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 
 export type SubjectScopeMode = 'all' | 'classwise';
 
@@ -29,6 +29,8 @@ interface OptionItem {
     | { id?: string | number; name?: string; title?: string; label?: string; code?: string }
   >;
   className?: string;
+  /** True when the subject belongs to no class yet; it stays selectable for every class. */
+  unassigned?: boolean;
   class?:
     | string
     | number
@@ -46,7 +48,8 @@ interface Props {
   teachers: OptionItem[];
   classes: OptionItem[];
   subjects: OptionItem[];
-  getSubjectPeriodsPerWeek?: (subjectId: string) => number | string | undefined;
+  /** `classId` is passed in class-wise mode so the period count of THAT class is used. */
+  getSubjectPeriodsPerWeek?: (subjectId: string, classId?: string) => number | string | undefined;
   getSubjectClassNames?: (subjectId: string) => string | string[] | undefined;
   assignments: TeacherPeriodAssignment[];
   onChange: (next: TeacherPeriodAssignment[]) => void;
@@ -66,8 +69,6 @@ interface TeacherTableRow {
   subjectName: string;
   periods: number;
 }
-
-const STORAGE_KEY = 'timetable_grid_teacher_assignments_v1';
 
 const normalizeText = (val: unknown): string =>
   String(val ?? '')
@@ -133,6 +134,7 @@ const subjectBelongsToClass = (
   targetClass: NormalizedClass | undefined
 ): boolean => {
   if (!targetClass) return true;
+  if (sub.unassigned) return true;
 
   const collectedTokens = new Set<string>();
 
@@ -175,6 +177,7 @@ const findClassBadgeLabel = (
   sub: OptionItem,
   normalizedClasses: NormalizedClass[]
 ): string => {
+  if (sub.unassigned) return 'No class yet';
   for (const cls of normalizedClasses) {
     if (subjectBelongsToClass(sub, cls)) {
       return cls.name || cls.label;
@@ -196,26 +199,9 @@ export const ActionTeacherAssignmentPanel: React.FC<Props> = ({
   onChange,
   onSave,
 }) => {
-  useEffect(() => {
-    if (assignments && assignments.length > 0) return;
-    try {
-      const raw = window.localStorage.getItem(STORAGE_KEY);
-      if (!raw) return;
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed) && parsed.length > 0) {
-        onChange(parsed);
-      }
-    } catch {
-      // Ignore storage errors
-    }
-  }, [assignments, onChange]);
-
+  // Assignments now live in the app's draft/saved institution (they follow Save, Reset and
+  // class/teacher/subject removal), so the panel no longer keeps its own localStorage copy.
   const persistAssignments = (next: TeacherPeriodAssignment[]) => {
-    try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-    } catch {
-      // Ignore storage errors
-    }
     onChange(next);
     if (onSave) {
       onSave(next);
@@ -293,8 +279,9 @@ export const ActionTeacherAssignmentPanel: React.FC<Props> = ({
       const id = getId(s, i);
       const rawId = s?.id !== undefined && s?.id !== null ? String(s.id) : id;
 
+      const periodsClassId = scopeMode === 'classwise' ? activeClassId : undefined;
       const helperPeriods = getSubjectPeriodsPerWeek
-        ? getSubjectPeriodsPerWeek(rawId) ?? getSubjectPeriodsPerWeek(id)
+        ? getSubjectPeriodsPerWeek(rawId, periodsClassId) ?? getSubjectPeriodsPerWeek(id, periodsClassId)
         : undefined;
 
       const extractedFromHelper =
@@ -340,7 +327,14 @@ export const ActionTeacherAssignmentPanel: React.FC<Props> = ({
         rawSubject: s,
       };
     });
-  }, [subjects, getSubjectPeriodsPerWeek, getSubjectClassNames, normalizedClasses]);
+  }, [
+    subjects,
+    getSubjectPeriodsPerWeek,
+    getSubjectClassNames,
+    normalizedClasses,
+    scopeMode,
+    activeClassId,
+  ]);
 
   const matchesClassItem = (
     item: {
@@ -351,6 +345,9 @@ export const ActionTeacherAssignmentPanel: React.FC<Props> = ({
   ): boolean => {
     if (!targetClass) return true;
     if (subjectBelongsToClass(item.rawSubject, targetClass)) return true;
+    // Explicit class ids are authoritative; fuzzy name matching below is only a fallback and
+    // would otherwise let "10 A" subjects leak into a class named "A".
+    if (Array.isArray(item.rawSubject.classIds) && item.rawSubject.classIds.length > 0) return false;
 
     for (const token of item.helperClassTokens) {
       if (targetClass.aliases.has(token)) return true;
