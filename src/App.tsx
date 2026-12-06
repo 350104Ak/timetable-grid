@@ -1784,6 +1784,24 @@ export default function App(): React.ReactElement {
     ]);
   };
 
+  
+  const handleResetConcessionsAndBlocking = (): void => {
+    stageDraft((prev) => {
+      const dCount = prev.config.workingDays.length;
+      const pCount = prev.config.periods.length;
+      return writePeriodAssignmentRules({
+        ...prev,
+        teachers: prev.teachers.map((t) => ({
+          ...t,
+          availability: makeAvailability(dCount, pCount, true),
+        })),
+      }, []);
+    }, "All Concessions off-slots and Blocking rules cleared in draft - click Save.");
+    setConcessionDaySelect("");
+    setConcessionPeriodSelect("");
+    setBlockingTargetId("");
+  };
+
   const removePeriodAssignmentRule = (ruleId: string): void => {
     stageDraft(
       (prev) =>
@@ -4519,7 +4537,7 @@ export default function App(): React.ReactElement {
 
         <section className="generator-section">
           <div className="section-header-bar">
-            <h2 className="section-heading">Advanced</h2>
+            <h2 className="section-heading">Advanced</h2><button type="button" onClick={handleResetConcessionsAndBlocking} className="btn-remove-item">Reset Concessions & Blocking</button>
             <div className="tab-row">
               <button
                 type="button"
