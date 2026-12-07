@@ -264,105 +264,36 @@ function getSlotCells(
   return { day, periodIndexes };
 }
 
-interface ClassCapacity {
-  /** Teaching cells (day x period) usable by the class. */
-  open: number;
-  /** Open cells in periods every class has. */
-  regular: number;
-  /** Open cells in periods that exist only for selected classes (this class is one of them). */
-  extra: number;
-  /** Cells lost because the period is disabled on that day. */
-  offCells: number;
-  /** Teaching periods that belong only to other classes (not available to this class). */
-  foreignPeriods: number;
-}
-
-/** Splits the weekly capacity of one class into regular, class-specific (extra) and switched-off cells. */
-function getClassCapacity(inst: Institution, classId: string): ClassCapacity {
+/** Teaching cells (day x period) open for one class, honouring disabled days and class-specific periods. */
+function getOpenCellsForClass(inst: Institution, classId: string): number {
   const disabled = readDisabledDaysByPeriod(inst);
   const scopes = readPeriodClassScopes(inst);
-  const out: ClassCapacity = { open: 0, regular: 0, extra: 0, offCells: 0, foreignPeriods: 0 };
+  let count = 0;
   inst.config.periods.forEach((p, pIdx) => {
     if (p.kind === 'break') return;
     const key = getPeriodKey(p, pIdx);
     const scope = scopes[key];
-    if (scope && !scope.includes(classId)) {
-      out.foreignPeriods += 1;
-      return;
-    }
+    if (scope && !scope.includes(classId)) return;
     const offDays = disabled[key] ?? [];
     for (const day of inst.config.workingDays) {
-      if (offDays.includes(day)) out.offCells += 1;
-      else if (scope) out.extra += 1;
-      else out.regular += 1;
+      if (!offDays.includes(day)) count += 1;
     }
   });
-  out.open = out.regular + out.extra;
-  return out;
+  return count;
 }
 
-/** Teaching cells (day x period) open for one class, honouring disabled days and class-specific periods. */
-function getOpenCellsForClass(inst: Institution, classId: string): number {
-  return getClassCapacity(inst, classId).open;
-}
-
-/** Class ids a subject belongs to (allocations, sub-batches or its own classId); only classes that still exist. */
-function getSubjectClassIds(inst: Institution, subject: Subject): string[] {
-  const valid = new Set(inst.classes.map((c) => c.id));
-  const ids = new Set<string>();
-  for (const a of inst.allocations) {
-    if (a.subjectId !== subject.id) continue;
-    for (const cid of a.target.classIds) ids.add(cid);
-    for (const bid of a.target.subBatchIds) {
-      const sb = inst.subBatches.find((b) => b.id === bid);
-      if (sb) ids.add(sb.classId);
-    }
-  }
-  const direct = (subject as { classId?: string }).classId;
-  if (direct) ids.add(direct);
-  return Array.from(ids).filter((id) => valid.has(id));
-}
-
-/**
- * Scope filter used by Subjects and Assign Periods. A subject that belongs to no class yet
- * (no allocation, no valid classId) stays visible under every class so it can still be
- * assigned or fixed instead of silently disappearing.
- */
-function subjectMatchesClass(inst: Institution, subject: Subject, classId: string): boolean {
-  if (!classId || classId === 'ALL') return true;
-  const ids = getSubjectClassIds(inst, subject);
-  return ids.length === 0 || ids.includes(classId);
-}
-
-/**
- * Max periods/week a teacher can physically take (availability, max/day, max/week).
- * When Max Continuous is 1 the solver forbids neighbouring periods, so only every other open
- * period of a run can be used; that limit is part of the capacity.
- */
+/** Max periods/week a teacher can physically take (availability, max/day, max/week). */
 function getTeacherCapacity(inst: Institution, teacher: Teacher): number {
   const disabled = readDisabledDaysByPeriod(inst);
   let total = 0;
   inst.config.workingDays.forEach((day, dIdx) => {
-    const flags: boolean[] = [];
+    let open = 0;
     inst.config.periods.forEach((p, pIdx) => {
       if (p.kind === 'break') return;
-      const closed =
-        (disabled[getPeriodKey(p, pIdx)] ?? []).includes(day) ||
-        teacher.availability?.[dIdx]?.[pIdx] === false;
-      flags.push(!closed);
+      if ((disabled[getPeriodKey(p, pIdx)] ?? []).includes(day)) return;
+      if (teacher.availability?.[dIdx]?.[pIdx] === false) return;
+      open += 1;
     });
-    let open = flags.filter(Boolean).length;
-    if (teacher.maxConsecutivePeriods === 1) {
-      open = 0;
-      let run = 0;
-      for (const f of [...flags, false]) {
-        if (f) run += 1;
-        else {
-          open += Math.ceil(run / 2);
-          run = 0;
-        }
-      }
-    }
     total += teacher.maxPeriodsPerDay > 0 ? Math.min(open, teacher.maxPeriodsPerDay) : open;
   });
   return teacher.maxPeriodsPerWeek > 0 ? Math.min(total, teacher.maxPeriodsPerWeek) : total;
@@ -457,10 +388,7 @@ function syncAllocationsFromAssignments(inst: Institution): {
  * Builds the institution that is actually sent to the solver:
  * - assignments become allocations,
  * - disabled period/day cells and teacher period rules become teacher availability,
- * - disabled cells and class-specific periods become `classOffCells` (no lesson for that class),
- * - subject-wise period rules become `subjectOffCells` (subject may not be taught there),
  * - teacher availability is forced on so those cells are really respected.
- * Cells are numbered dayIndex * periodCount + periodIndex.
  */
 function buildSolverInstitution(inst: Institution): {
   institution: Institution;
@@ -471,30 +399,13 @@ function buildSolverInstitution(inst: Institution): {
   clone.allocations = allocations;
 
   const days = inst.config.workingDays;
-  const periods = inst.config.periods;
-  const pCount = periods.length;
+  const pCount = inst.config.periods.length;
   const disabled = readDisabledDaysByPeriod(inst);
-  const scopes = readPeriodClassScopes(inst);
-  const allRules = readPeriodAssignmentRules(inst);
-
-  // A rule that points at a break or a missing period can never be satisfied. It would
-  // otherwise leave nothing allowed on that day, so it is ignored and reported.
-  const isUsableRule = (r: PeriodAssignmentRule): boolean => {
-    const per = periods[r.periodIndex];
-    return Boolean(per) && per.kind !== 'break';
-  };
-  const ignoredRules = allRules.filter((r) => !isUsableRule(r));
-  if (ignoredRules.length > 0) {
-    notes.push(
-      `${ignoredRules.length} period assignment(s) point at a break or a missing period and were ignored.`,
-    );
-  }
-  const teacherRules = allRules.filter((r) => r.scope === 'teacher' && isUsableRule(r));
-  const subjectRules = allRules.filter((r) => r.scope === 'subject' && isUsableRule(r));
+  const teacherRules = readPeriodAssignmentRules(inst).filter((r) => r.scope === 'teacher');
 
   clone.teachers = clone.teachers.map((t) => {
     const avail = resizeAvailability(t.availability, days.length, pCount);
-    periods.forEach((p, pIdx) => {
+    inst.config.periods.forEach((p, pIdx) => {
       for (const day of disabled[getPeriodKey(p, pIdx)] ?? []) {
         const dIdx = days.indexOf(day);
         if (dIdx >= 0) avail[dIdx][pIdx] = false;
@@ -513,62 +424,9 @@ function buildSolverInstitution(inst: Institution): {
       for (let pIdx = 0; pIdx < pCount; pIdx++) {
         if (!allowed.has(pIdx)) avail[dIdx][pIdx] = false;
       }
-      const stillOpen = periods.some((p, pIdx) => p.kind !== 'break' && avail[dIdx][pIdx]);
-      if (!stillOpen) {
-        notes.push(
-          `"${t.name}" has period assignments on ${day} but those periods are disabled or unavailable, so the teacher cannot teach on ${day}.`,
-        );
-      }
     });
     return { ...t, availability: avail };
   });
-
-  // Cells in which a class has no lesson: disabled period/day and periods owned by other classes.
-  const classOff: Record<string, number[]> = {};
-  for (const cls of inst.classes) {
-    const cells: number[] = [];
-    periods.forEach((p, pIdx) => {
-      if (p.kind === 'break') return;
-      const key = getPeriodKey(p, pIdx);
-      const scope = scopes[key];
-      const foreign = Boolean(scope && !scope.includes(cls.id));
-      const offDays = disabled[key] ?? [];
-      days.forEach((day, dIdx) => {
-        if (foreign || offDays.includes(day)) cells.push(dIdx * pCount + pIdx);
-      });
-    });
-    if (cells.length > 0) classOff[cls.id] = cells;
-  }
-
-  // Subject-wise rules: on a day with rules the subject may only use the listed periods.
-  const subjectOff: Record<string, number[]> = {};
-  const usedSubjects = new Set(allocations.map((a) => a.subjectId));
-  const ruleSubjectIds = Array.from(new Set(subjectRules.map((r) => r.targetId)));
-  for (const subjectId of ruleSubjectIds) {
-    if (!usedSubjects.has(subjectId)) {
-      const name = inst.subjects.find((s) => s.id === subjectId)?.name ?? subjectId;
-      notes.push(`Period assignment for "${name}" ignored: the subject is not allocated to any class.`);
-      continue;
-    }
-    const cells: number[] = [];
-    days.forEach((day, dIdx) => {
-      const allowed = new Set<number>();
-      for (const rule of subjectRules) {
-        if (rule.targetId !== subjectId) continue;
-        if (rule.day !== 'ALL' && rule.day !== day) continue;
-        allowed.add(rule.periodIndex);
-      }
-      if (allowed.size === 0) return;
-      periods.forEach((p, pIdx) => {
-        if (p.kind !== 'break' && !allowed.has(pIdx)) cells.push(dIdx * pCount + pIdx);
-      });
-    });
-    if (cells.length > 0) subjectOff[subjectId] = cells;
-  }
-
-  const cfgOut = clone.config as unknown as Record<string, unknown>;
-  cfgOut.classOffCells = classOff;
-  cfgOut.subjectOffCells = subjectOff;
 
   const baseConstraints = clone.constraints ?? DEFAULT_CONSTRAINTS;
   clone.constraints = {
@@ -576,6 +434,9 @@ function buildSolverInstitution(inst: Institution): {
     hard: { ...baseConstraints.hard, teacherAvailability: true },
   };
 
+  if (readPeriodAssignmentRules(inst).some((r) => r.scope === 'subject')) {
+    notes.push('Subject-wise period rules are saved but are not enforced by the solver.');
+  }
   return { institution: clone, notes };
 }
 
@@ -624,35 +485,6 @@ function diagnoseInstitution(inst: Institution, rawReason: string): DiagnosticRe
       solutions.push(
         `Reduce "${cls.name}" subject periods by ${demand - open}, or add teaching periods / re-enable disabled period days for it.`,
       );
-    }
-  }
-
-  // Subject-wise period rules can leave a class too few usable slots for one subject.
-  {
-    const cfgRec = inst.config as unknown as Record<string, unknown>;
-    const classOff = (cfgRec.classOffCells ?? {}) as Record<string, number[]>;
-    const subjectOff = (cfgRec.subjectOffCells ?? {}) as Record<string, number[]>;
-    const pCount = inst.config.periods.length;
-    const cellCount = pCount * inst.config.workingDays.length;
-    for (const a of inst.allocations) {
-      const offForSubject = subjectOff[a.subjectId];
-      if (!offForSubject || offForSubject.length === 0) continue;
-      for (const cid of a.target.classIds) {
-        const blocked = new Set<number>([...offForSubject, ...(classOff[cid] ?? [])]);
-        let usable = 0;
-        for (let cell = 0; cell < cellCount; cell++) {
-          if (inst.config.periods[cell % pCount]?.kind === 'break') continue;
-          if (!blocked.has(cell)) usable += 1;
-        }
-        if (a.periodsPerWeek > usable) {
-          issues.push(
-            `"${subjectName(a.subjectId)}" in ${className(cid)} needs ${a.periodsPerWeek} periods/week but its period assignments leave only ${usable} usable slot(s).`,
-          );
-          solutions.push(
-            `Remove or widen the Subject Wise period assignments for "${subjectName(a.subjectId)}" (Advanced -> Blocking), or reduce its periods.`,
-          );
-        }
-      }
     }
   }
 
@@ -705,8 +537,8 @@ function diagnoseInstitution(inst: Institution, rawReason: string): DiagnosticRe
         ? ` Teachers with tight limits or off-slots: ${constrained.slice(0, 6).join(', ')}.`
         : '';
     const roomHint =
-      inst.rooms.length > 0
-        ? ' Rooms are defined, so lessons that run at the same time also need enough compatible rooms.'
+      inst.rooms.length === 0
+        ? ' No rooms are defined; if room constraints are enforced the solver may not be able to place lessons.'
         : '';
     issues.push(
       `${rawReason} — weekly totals fit, so a daily/consecutive limit, an off-slot or a room constraint is blocking placement.${hint}${roomHint}`,
@@ -1705,15 +1537,8 @@ export default function App(): React.ReactElement {
   const [editPeriodClassSelection, setEditPeriodClassSelection] = useState<string>("ALL");
   const [removePeriodClassSelection, setRemovePeriodClassSelection] = useState<string>("ALL");
   const [newPeriodUnselectedDays, setNewPeriodUnselectedDays] = useState<WorkingDay[]>([]);
-  const [shortDayName, setShortDayName] = useState<string>('');
-  const [shortDayPeriods, setShortDayPeriods] = useState<string>('6');
-  const [extraPeriodCount, setExtraPeriodCount] = useState<string>('2');
-  const [extraPeriodClassIds, setExtraPeriodClassIds] = useState<string[]>([]);
 
   const solver = useTimetableSolver();
-  // Solver options (read by the solver worker from institution.config).
-  const [flexibleMode, setFlexibleMode] = useState<boolean>(false);
-  const [strictConsecutive, setStrictConsecutive] = useState<boolean>(false);
   const shakeTimerRef = useRef<number | null>(null);
   const generateNotesRef = useRef<string[]>([]);
   const institutionRef = useRef<Institution>(institution);
@@ -1795,13 +1620,8 @@ export default function App(): React.ReactElement {
         res.slots.length === 0
           ? 'No lesson could be placed.'
           : `Only ${res.stats?.placedSessions ?? res.slots.length} of ${res.stats?.totalSessions ?? res.slots.length + unplacedCount} sessions could be placed.`;
-      // The solver proves some overloads before searching (named teacher / class): show them first.
-      const proven = (res.warnings ?? [])
-        .filter((w) => w.startsWith('Infeasible:'))
-        .slice(0, 3)
-        .map((w) => w.replace(/^Infeasible:\s*/, ''));
       const diag = buildExactDiagnostic(
-        [headline, proven.join(' '), topReasons.join('; ')].filter(Boolean).join(' '),
+        topReasons.length > 0 ? `${headline} ${topReasons.join('; ')}` : headline,
         inst,
       );
       setSolverSolutions(diag.exactSolutions);
@@ -1996,74 +1816,6 @@ export default function App(): React.ReactElement {
     }, 'Period day exceptions updated in draft — click Save.');
   };
 
-  /** Preset: a day with fewer periods (e.g. 8 periods on most days, 6 on Saturday). */
-  const applyShortDayPreset = (): void => {
-    const day = draft.config.workingDays.find((d) => d === shortDayName);
-    const teaching = draft.config.periods.filter((p) => p.kind === 'teaching').length;
-    const keep = Math.floor(Number(shortDayPeriods));
-    if (!day) {
-      triggerShake('Quick setup (Short day): choose the day that has fewer periods.');
-      return;
-    }
-    if (!Number.isFinite(keep) || keep < 1 || keep > teaching) {
-      triggerShake(`Quick setup (Short day): periods on ${day} must be between 1 and ${teaching}.`);
-      return;
-    }
-    stageDraft((prev) => {
-      const map: PeriodDisabledMap = { ...readDisabledDaysByPeriod(prev) };
-      let order = 0;
-      prev.config.periods.forEach((p, idx) => {
-        if (p.kind !== 'teaching') return;
-        const key = getPeriodKey(p, idx);
-        const off = new Set<WorkingDay>(map[key] ?? []);
-        if (order >= keep) off.add(day);
-        else off.delete(day);
-        if (off.size > 0) map[key] = Array.from(off);
-        else delete map[key];
-        order += 1;
-      });
-      return writeDisabledDaysByPeriod(prev, map);
-    }, `${day} now has ${keep} teaching period(s) in draft — click Save.`);
-  };
-
-  /** Preset: the last N teaching periods exist only for the chosen classes (extra periods). */
-  const applyExtraPeriodsPreset = (): void => {
-    const count = Math.floor(Number(extraPeriodCount));
-    const teachingIdx = draft.config.periods
-      .map((p, idx) => ({ p, idx }))
-      .filter(({ p }) => p.kind === 'teaching');
-    const chosen = extraPeriodClassIds.filter((id) => draft.classes.some((c) => c.id === id));
-    if (chosen.length === 0) {
-      triggerShake('Quick setup (Extra periods): select the classes that get the extra periods.');
-      return;
-    }
-    if (chosen.length >= draft.classes.length) {
-      triggerShake(
-        'Quick setup (Extra periods): every class is selected, so these would be normal periods. Leave at least one class out.',
-      );
-      return;
-    }
-    if (!Number.isFinite(count) || count < 1 || count >= teachingIdx.length) {
-      triggerShake(
-        `Quick setup (Extra periods): the number of extra periods must be between 1 and ${Math.max(1, teachingIdx.length - 1)}.`,
-      );
-      return;
-    }
-    const extraKeys = teachingIdx.slice(-count).map(({ p, idx }) => getPeriodKey(p, idx));
-    stageDraft((prev) => {
-      const scopes: PeriodClassScopeMap = { ...readPeriodClassScopes(prev) };
-      for (const key of extraKeys) scopes[key] = [...chosen];
-      return writePeriodClassScopes(prev, scopes);
-    }, `Last ${count} teaching period(s) now belong only to ${chosen.length} class(es) in draft — click Save.`);
-  };
-
-  const clearClassSpecificPeriods = (): void => {
-    stageDraft(
-      (prev) => writePeriodClassScopes(prev, {}),
-      'All periods are common to every class again in draft — click Save.',
-    );
-  };
-
   const handleGenerate = (): void => {
     setValidationError('');
     setStatusMessage('');
@@ -2107,10 +1859,6 @@ export default function App(): React.ReactElement {
       }
       generateNotesRef.current = notes;
       setConfirmResetOpen(false);
-      // Extra solver switches travel inside the config (the worker reads them from there).
-      const solverConfig = solverInstitution.config as unknown as Record<string, unknown>;
-      solverConfig.flexibleFallback = flexibleMode;
-      solverConfig.strictConsecutive = strictConsecutive;
       solver.start({ institution: solverInstitution, lockedSlots });
     } catch (err) {
       const reason =
@@ -3024,33 +2772,9 @@ export default function App(): React.ReactElement {
                   )}
                 </>
               ) : (
-                <>
-                  <button type="button" onClick={handleGenerate} className="btn-generate">
-                    Generate
-                  </button>
-                  <label
-                    style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, color: '#475569' }}
-                    title="If some lessons still cannot be placed, relax teacher rules one step at a time (consecutive limit, sessions/day, daily limit, weekly limit) and list every compromise."
-                  >
-                    <input
-                      type="checkbox"
-                      checked={flexibleMode}
-                      onChange={(e) => setFlexibleMode(e.target.checked)}
-                    />
-                    Flexible mode
-                  </label>
-                  <label
-                    style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, color: '#475569' }}
-                    title="Treat Max Continuous as a hard limit for every value (otherwise only a limit of 1 is hard; larger values are a soft preference)."
-                  >
-                    <input
-                      type="checkbox"
-                      checked={strictConsecutive}
-                      onChange={(e) => setStrictConsecutive(e.target.checked)}
-                    />
-                    Strict Max Continuous
-                  </label>
-                </>
+                <button type="button" onClick={handleGenerate} className="btn-generate">
+                  Generate
+                </button>
               )}
               <button
                 type="button"
@@ -3675,7 +3399,17 @@ export default function App(): React.ReactElement {
                 : undefined;
 
               const filteredSubjects = isClassFiltered
-                ? draft.subjects.filter((s) => subjectMatchesClass(draft, s, assignClassFilter))
+                ? draft.subjects.filter((s) => {
+                    const hasClassInAlloc = draft.allocations.some(
+                      (a) =>
+                        a.subjectId === s.id &&
+                        a.target.classIds.map(String).includes(String(assignClassFilter)),
+                    );
+                    const hasDirectClassId =
+                      String((s as { classId?: string }).classId ?? '') ===
+                      String(assignClassFilter);
+                    return hasClassInAlloc || hasDirectClassId;
+                  })
                 : draft.subjects;
 
               const scopeClasses =
@@ -3689,18 +3423,14 @@ export default function App(): React.ReactElement {
                     .reduce((inner, a) => inner + a.periodsPerWeek, 0),
                 0,
               );
-              const classCapacityRows = scopeClasses.map((cls) => {
-                const cap = getClassCapacity(draft, cls.id);
-                const assigned = effectiveAllocations
-                  .filter((a) => a.target.classIds.includes(cls.id))
-                  .reduce((sum, a) => sum + a.periodsPerWeek, 0);
-                return { cls, cap, assigned, over: assigned - cap.open };
-              });
-              const totalAvailableSlots = classCapacityRows.reduce((sum, r) => sum + r.cap.open, 0);
-              const overRows = classCapacityRows.filter((r) => r.over > 0);
-              // One class over its own capacity is a clash even if other classes have spare slots.
-              const isOverCapacity = overRows.length > 0;
-              const diff = overRows.reduce((sum, r) => sum + r.over, 0);
+              const classesCountForCapacity = scopeClasses.length;
+              const totalAvailableSlots = scopeClasses.reduce(
+                (sum, cls) => sum + getOpenCellsForClass(draft, cls.id),
+                0,
+              );
+              const isOverCapacity =
+                totalAvailableSlots > 0 && totalAssignedPeriods > totalAvailableSlots;
+              const diff = totalAssignedPeriods - totalAvailableSlots;
 
               const scopeLabel = isClassFiltered
                 ? `${selectedAssignClass?.name ?? 'Selected Class'}`
@@ -3755,94 +3485,37 @@ export default function App(): React.ReactElement {
                       <span>
                         <strong>{scopeLabel} Assigned Periods:</strong>{' '}
                         <strong>{totalAssignedPeriods}</strong>
-                        <>
-                          {' '}
-                          <span>/</span>{' '}
-                          <span>
-                            Capacity: <strong>{totalAvailableSlots}</strong> (sum of each class&apos;s
-                            open slots; see the per-class table below)
-                          </span>
-                        </>
+                        {totalAvailableSlots > 0 && (
+                          <>
+                            {' '}
+                            <span>/</span>{' '}
+                            <span>
+                              Capacity: <strong>{totalAvailableSlots}</strong>{' '}
+                              ({classesCountForCapacity}{' '}
+                              {classesCountForCapacity === 1 ? 'class' : 'classes'}, after
+                              disabled days and class-specific periods)
+                            </span>
+                          </>
+                        )}
                       </span>
                     </div>
 
                     <div>
                       {isOverCapacity ? (
                         <strong style={{ color: '#dc2626' }}>
-                          Clash: {overRows.map((r) => `${r.cls.name} +${r.over}`).join(', ')} period(s)
-                          over capacity
+                          Clash in {scopeLabel}: +{diff} period(s) over capacity (
+                          {totalAssignedPeriods} assigned vs {totalAvailableSlots}{' '}
+                          available)
                         </strong>
                       ) : (
                         <span style={{ color: '#15803d', fontWeight: 600 }}>
-                          {scopeLabel}: every class is within its capacity
+                          {totalAvailableSlots > 0
+                            ? `${scopeLabel}: Within capacity (${Math.max(0, -diff)} slot(s) spare)`
+                            : 'Period count ready'}
                         </span>
                       )}
                     </div>
                   </div>
-
-                  {classCapacityRows.length > 0 && (
-                    <div style={{ overflowX: 'auto', marginBottom: 12 }}>
-                      <table
-                        style={{
-                          width: '100%',
-                          borderCollapse: 'collapse',
-                          fontSize: 12,
-                          border: '1px solid #e2e8f0',
-                        }}
-                      >
-                        <thead>
-                          <tr style={{ background: '#f1f5f9', textAlign: 'left' }}>
-                            <th style={{ padding: '6px 8px' }}>Class</th>
-                            <th style={{ padding: '6px 8px' }}>Assigned</th>
-                            <th style={{ padding: '6px 8px' }}>Regular periods</th>
-                            <th style={{ padding: '6px 8px' }}>Extra (class-specific)</th>
-                            <th style={{ padding: '6px 8px' }}>Switched off</th>
-                            <th style={{ padding: '6px 8px' }}>Capacity</th>
-                            <th style={{ padding: '6px 8px' }}>Status</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {classCapacityRows.map(({ cls, cap, assigned, over }) => (
-                            <tr
-                              key={cls.id}
-                              style={{
-                                borderTop: '1px solid #e2e8f0',
-                                background: over > 0 ? '#fef2f2' : undefined,
-                              }}
-                            >
-                              <td style={{ padding: '6px 8px', fontWeight: 600 }}>{cls.name}</td>
-                              <td style={{ padding: '6px 8px' }}>{assigned}</td>
-                              <td style={{ padding: '6px 8px' }}>{cap.regular}</td>
-                              <td style={{ padding: '6px 8px' }}>
-                                {cap.extra}
-                                {cap.extra > 0 ? ' (extra periods)' : ''}
-                              </td>
-                              <td style={{ padding: '6px 8px' }}>
-                                {cap.offCells}
-                                {cap.foreignPeriods > 0
-                                  ? ` + ${cap.foreignPeriods} period(s) of other classes`
-                                  : ''}
-                              </td>
-                              <td style={{ padding: '6px 8px', fontWeight: 600 }}>{cap.open}</td>
-                              <td
-                                style={{
-                                  padding: '6px 8px',
-                                  fontWeight: 600,
-                                  color: over > 0 ? '#dc2626' : '#15803d',
-                                }}
-                              >
-                                {over > 0
-                                  ? `+${over} over`
-                                  : over === 0
-                                    ? 'Full'
-                                    : `${-over} spare`}
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  )}
 
                   <ActionTeacherAssignmentPanel
                     institution={draft}
@@ -3852,12 +3525,9 @@ export default function App(): React.ReactElement {
                         ? [selectedAssignClass]
                         : draft.classes
                     }
-                    subjects={filteredSubjects.map((s) => {
-                      const classIds = getSubjectClassIds(draft, s);
-                      return { ...s, classIds, unassigned: classIds.length === 0 };
-                    })}
-                    getSubjectPeriodsPerWeek={(subId, classId) =>
-                      getSubjectPeriodsPerWeek(draft, subId, classId)
+                    subjects={filteredSubjects}
+                    getSubjectPeriodsPerWeek={(subId) =>
+                      getSubjectPeriodsPerWeek(draft, subId)
                     }
                     getSubjectClassNames={(subId) =>
                       getSubjectClassNames(draft, subId)
@@ -4170,9 +3840,19 @@ export default function App(): React.ReactElement {
           {actionTab === 'subjects' && (
             (() => {
               const filteredSubjects =
-                draft.subjects.filter((s) =>
-                  subjectMatchesClass(draft, s, subjectFilterClassId),
-                );
+                subjectFilterClassId === 'ALL'
+                  ? draft.subjects
+                  : draft.subjects.filter((s) => {
+                      const clsMatch = draft.allocations.some(
+                        (a) =>
+                          a.subjectId === s.id &&
+                          a.target.classIds.includes(subjectFilterClassId),
+                      );
+                      return (
+                        clsMatch ||
+                        (s as { classId?: string }).classId === subjectFilterClassId
+                      );
+                    });
 
               const totalPeriodsForScope = filteredSubjects.reduce(
                 (sum, s) =>
@@ -4306,9 +3986,19 @@ export default function App(): React.ReactElement {
           {actionTab === 'subjects' && actionMode === 'edit' && (
             (() => {
               const editSubjectsList =
-                draft.subjects.filter((s) =>
-                  subjectMatchesClass(draft, s, subjectFilterClassId),
-                );
+                subjectFilterClassId === 'ALL'
+                  ? draft.subjects
+                  : draft.subjects.filter((s) => {
+                      const clsMatch = draft.allocations.some(
+                        (a) =>
+                          a.subjectId === s.id &&
+                          a.target.classIds.includes(subjectFilterClassId),
+                      );
+                      return (
+                        clsMatch ||
+                        (s as { classId?: string }).classId === subjectFilterClassId
+                      );
+                    });
 
               return editSubjectsList.length === 0 ? (
                 <EmptyActionNotice message="Nothing to edit — no subjects found for this selection." />
@@ -4424,9 +4114,19 @@ export default function App(): React.ReactElement {
           {actionTab === 'subjects' && actionMode === 'remove' && (
             (() => {
               const removeSubjectsList =
-                draft.subjects.filter((s) =>
-                  subjectMatchesClass(draft, s, subjectFilterClassId),
-                );
+                subjectFilterClassId === 'ALL'
+                  ? draft.subjects
+                  : draft.subjects.filter((s) => {
+                      const clsMatch = draft.allocations.some(
+                        (a) =>
+                          a.subjectId === s.id &&
+                          a.target.classIds.includes(subjectFilterClassId),
+                      );
+                      return (
+                        clsMatch ||
+                        (s as { classId?: string }).classId === subjectFilterClassId
+                      );
+                    });
 
               return removeSubjectsList.length === 0 ? (
                 <EmptyActionNotice message="Nothing to remove — no subjects found for this selection." />
@@ -4613,81 +4313,6 @@ export default function App(): React.ReactElement {
                   })}
                 </div>
               </div>
-
-              <div className="period-day-unselect-box" style={{ marginTop: 12 }}>
-                <span className="period-day-unselect-title">
-                  Quick setup — short day (e.g. 8 periods on most days, 6 on one day):
-                </span>
-                <div className="action-form" style={{ flexWrap: 'wrap', gap: 8 }}>
-                  <select
-                    value={shortDayName}
-                    onChange={(e) => setShortDayName(e.target.value)}
-                    aria-label="Day with fewer periods"
-                    className="field-select"
-                  >
-                    <option value="">Select day</option>
-                    {draft.config.workingDays.map((d) => (
-                      <option key={d} value={d}>
-                        {d}
-                      </option>
-                    ))}
-                  </select>
-                  <input
-                    type="number"
-                    min={1}
-                    max={Math.max(1, draft.config.periods.filter((p) => p.kind === 'teaching').length)}
-                    value={shortDayPeriods}
-                    onChange={(e) => setShortDayPeriods(e.target.value)}
-                    aria-label="Teaching periods on that day"
-                    className="field-input"
-                    style={{ width: 90 }}
-                  />
-                  <span style={{ fontSize: 12, color: '#475569' }}>
-                    teaching period(s) on that day; the later ones are switched off for it
-                  </span>
-                  <button type="button" onClick={applyShortDayPreset} className="btn-mode active-add">
-                    Apply
-                  </button>
-                </div>
-              </div>
-
-              <div className="period-day-unselect-box" style={{ marginTop: 12 }}>
-                <span className="period-day-unselect-title">
-                  Quick setup — extra periods (the last periods of the day exist only for the classes you tick):
-                </span>
-                <div className="action-form" style={{ flexWrap: 'wrap', gap: 8 }}>
-                  <input
-                    type="number"
-                    min={1}
-                    value={extraPeriodCount}
-                    onChange={(e) => setExtraPeriodCount(e.target.value)}
-                    aria-label="Number of extra periods"
-                    className="field-input"
-                    style={{ width: 90 }}
-                  />
-                  <span style={{ fontSize: 12, color: '#475569' }}>extra period(s) for:</span>
-                  {draft.classes.map((c) => (
-                    <label key={c.id} style={{ fontSize: 12, display: 'inline-flex', gap: 4, alignItems: 'center' }}>
-                      <input
-                        type="checkbox"
-                        checked={extraPeriodClassIds.includes(c.id)}
-                        onChange={() =>
-                          setExtraPeriodClassIds((prev) =>
-                            prev.includes(c.id) ? prev.filter((id) => id !== c.id) : [...prev, c.id],
-                          )
-                        }
-                      />
-                      {c.name}
-                    </label>
-                  ))}
-                  <button type="button" onClick={applyExtraPeriodsPreset} className="btn-mode active-add">
-                    Apply
-                  </button>
-                  <button type="button" onClick={clearClassSpecificPeriods} className="btn-tab">
-                    Make all periods common
-                  </button>
-                </div>
-              </div>
             </div>
           )}
 
@@ -4787,21 +4412,6 @@ export default function App(): React.ReactElement {
                         }}
                         ariaLabel="All Classes"
                       />
-                      {(() => {
-                        const scope =
-                          readPeriodClassScopes(draft)[
-                            getPeriodKey(activeEditPeriodEntry.period, activeEditPeriodEntry.idx)
-                          ] ?? [];
-                        if (scope.length === 0) return null;
-                        const names = scope.map(
-                          (cid) => draft.classes.find((c) => c.id === cid)?.name ?? cid,
-                        );
-                        return (
-                          <span style={{ fontSize: 12, color: '#475569' }}>
-                            Only for: {names.join(', ')}
-                          </span>
-                        );
-                      })()}
                       <input
                         type="time"
                         value={activeEditPeriodEntry.period.startTime}
@@ -5449,11 +5059,6 @@ export default function App(): React.ReactElement {
                     Assign Period
                   </button>
                 </div>
-
-                <p style={{ fontSize: 12, color: '#475569', margin: '8px 0' }}>
-                  On a day that has an assignment, the teacher / subject can only use the assigned
-                  periods of that day. Days without an assignment stay unrestricted.
-                </p>
 
                 {draftAssignmentRules.length > 0 && (
                   <div className="concession-sub-block">
