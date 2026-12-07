@@ -385,13 +385,15 @@ function syncAllocationsFromAssignments(inst: Institution): {
 }
 
 /**
- * Builds the institution that is actually sent to the solver:
+ * Builds the institution and reserved/pinned slots sent to the solver:
  * - assignments become allocations,
- * - disabled period/day cells and teacher period rules become teacher availability,
- * - teacher availability is forced on so those cells are really respected.
+ * - disabled period-days and teacher concessions remain in availability,
+ * - period assignment rules (teacher/subject) reserve/pin those slots rather than
+ *   blocking all other periods for that teacher.
  */
 function buildSolverInstitution(inst: Institution): {
   institution: Institution;
+  lockedSlots: TimetableSlot[];
   notes: string[];
 } {
   const clone = structuredClone(inst);
@@ -401,7 +403,6 @@ function buildSolverInstitution(inst: Institution): {
   const days = inst.config.workingDays;
   const pCount = inst.config.periods.length;
   const disabled = readDisabledDaysByPeriod(inst);
-  const teacherRules = readPeriodAssignmentRules(inst).filter((r) => r.scope === 'teacher');
 
   clone.teachers = clone.teachers.map((t) => {
     const avail = resizeAvailability(t.availability, days.length, pCount);
@@ -409,20 +410,6 @@ function buildSolverInstitution(inst: Institution): {
       for (const day of disabled[getPeriodKey(p, pIdx)] ?? []) {
         const dIdx = days.indexOf(day);
         if (dIdx >= 0) avail[dIdx][pIdx] = false;
-      }
-    });
-    days.forEach((day, dIdx) => {
-      const allowed = new Set<number>();
-      let restricted = false;
-      for (const rule of teacherRules) {
-        if (rule.targetId !== t.id) continue;
-        if (rule.day !== 'ALL' && rule.day !== day) continue;
-        restricted = true;
-        allowed.add(rule.periodIndex);
-      }
-      if (!restricted) return;
-      for (let pIdx = 0; pIdx < pCount; pIdx++) {
-        if (!allowed.has(pIdx)) avail[dIdx][pIdx] = false;
       }
     });
     return { ...t, availability: avail };
@@ -434,10 +421,69 @@ function buildSolverInstitution(inst: Institution): {
     hard: { ...baseConstraints.hard, teacherAvailability: true },
   };
 
-  if (readPeriodAssignmentRules(inst).some((r) => r.scope === 'subject')) {
-    notes.push('Subject-wise period rules are saved but are not enforced by the solver.');
+  const rules = readPeriodAssignmentRules(inst);
+  const reservedSlots: TimetableSlot[] = [];
+
+  for (const rule of rules) {
+    const periodDef = clone.config.periods[rule.periodIndex];
+    if (!periodDef || periodDef.kind === 'break') continue;
+    if (disabled[getPeriodKey(periodDef, rule.periodIndex)]?.includes(rule.day as WorkingDay)) {
+      continue;
+    }
+
+    const targetDays: WorkingDay[] =
+      rule.day === 'ALL' ? [...days] : days.includes(rule.day) ? [rule.day] : [];
+
+    for (const day of targetDays) {
+      const dIdx = days.indexOf(day);
+      if (dIdx < 0) continue;
+
+      if (rule.scope === 'teacher') {
+        const teacher = clone.teachers.find((t) => t.id === rule.targetId);
+        if (!teacher || teacher.availability?.[dIdx]?.[rule.periodIndex] === false) continue;
+
+        const matchingAlloc = clone.allocations.find((a) =>
+          a.teacherIds.includes(rule.targetId),
+        );
+        if (!matchingAlloc) continue;
+
+        reservedSlots.push({
+          id: `pinned_${rule.id}_${day}_${rule.periodIndex}`,
+          subjectId: matchingAlloc.subjectId,
+          teacherIds: [rule.targetId],
+          classIds: [...matchingAlloc.target.classIds],
+          subBatchIds: [...matchingAlloc.target.subBatchIds],
+          day,
+          startPeriod: rule.periodIndex,
+          length: 1,
+          isLocked: true,
+        } as unknown as TimetableSlot);
+      } else {
+        const matchingAllocs = clone.allocations.filter((a) => a.subjectId === rule.targetId);
+        for (const alloc of matchingAllocs) {
+          const validTeachers = alloc.teacherIds.filter((tid) => {
+            const t = clone.teachers.find((item) => item.id === tid);
+            return t && t.availability?.[dIdx]?.[rule.periodIndex] !== false;
+          });
+          if (validTeachers.length === 0) continue;
+
+          reservedSlots.push({
+            id: `pinned_${rule.id}_${alloc.id}_${day}_${rule.periodIndex}`,
+            subjectId: alloc.subjectId,
+            teacherIds: validTeachers,
+            classIds: [...alloc.target.classIds],
+            subBatchIds: [...alloc.target.subBatchIds],
+            day,
+            startPeriod: rule.periodIndex,
+            length: 1,
+            isLocked: true,
+          } as unknown as TimetableSlot);
+        }
+      }
+    }
   }
-  return { institution: clone, notes };
+
+  return { institution: clone, lockedSlots: reservedSlots, notes };
 }
 
 interface DiagnosticResult {
@@ -591,7 +637,6 @@ function verifySolution(inst: Institution, result: SolveResult): string[] {
   }
   return warnings;
 }
-
 
 const GENERATOR_STYLES = `
   @keyframes subtleShake {
@@ -1218,8 +1263,6 @@ function normalizeInstitution(raw: Institution): Institution {
   const dCount = workingDays.length;
   const cloned = structuredClone(raw);
 
-  // Stable period ids. Keys used to be `period_<index>_<label>`, which silently broke
-  // whenever a period was removed or renamed; legacy keys are migrated to the new id.
   const legacyToStable = new Map<string, string>();
   const rawPeriods = (Array.isArray(cloned.config?.periods)
     ? cloned.config.periods
@@ -1256,7 +1299,6 @@ function normalizeInstitution(raw: Institution): Institution {
   const classIds = new Set(classes.map((c) => c.id));
   const subjectIds = new Set(subjects.map((s) => s.id));
 
-  // Drop rules / assignments that point at things that no longer exist.
   const rules = readPeriodAssignmentRules(cloned).filter(
     (r) =>
       r.periodIndex >= 0 &&
@@ -1264,20 +1306,20 @@ function normalizeInstitution(raw: Institution): Institution {
       (r.scope === 'teacher' ? teacherIds.has(r.targetId) : subjectIds.has(r.targetId)),
   );
   const assignments = readTeacherAssignments(cloned)
-    .filter((raw) => {
-      const a = asLoose(raw);
+    .filter((rawItem) => {
+      const a = asLoose(rawItem);
       if (!teacherIds.has(String(a.teacherId ?? ''))) return false;
       if (a.scopeMode === 'classwise' && !classIds.has(String(a.classId ?? ''))) return false;
       return true;
     })
-    .map((raw) => {
-      const a = asLoose(raw);
-      if (!a.subjects || typeof a.subjects !== 'object') return raw;
+    .map((rawItem) => {
+      const a = asLoose(rawItem);
+      if (!a.subjects || typeof a.subjects !== 'object') return rawItem;
       const kept: NonNullable<LooseAssignment['subjects']> = {};
       for (const [subId, sel] of Object.entries(a.subjects)) {
         if (subjectIds.has(subId)) kept[subId] = sel;
       }
-      return { ...(raw as object), subjects: kept } as unknown as TeacherPeriodAssignment;
+      return { ...(rawItem as object), subjects: kept } as unknown as TeacherPeriodAssignment;
     });
 
   return {
@@ -1533,9 +1575,9 @@ export default function App(): React.ReactElement {
   const [newPeriodEnd, setNewPeriodEnd] = useState<string>('09:45');
   const [periodGapMinutes, setPeriodGapMinutes] = useState<number>(45);
   const [newPeriodKind, setNewPeriodKind] = useState<PeriodKind>('teaching');
-  const [addPeriodClassSelection, setAddPeriodClassSelection] = useState<string>("ALL");
-  const [editPeriodClassSelection, setEditPeriodClassSelection] = useState<string>("ALL");
-  const [removePeriodClassSelection, setRemovePeriodClassSelection] = useState<string>("ALL");
+  const [addPeriodClassSelection, setAddPeriodClassSelection] = useState<string>('ALL');
+  const [editPeriodClassSelection, setEditPeriodClassSelection] = useState<string>('ALL');
+  const [removePeriodClassSelection, setRemovePeriodClassSelection] = useState<string>('ALL');
   const [newPeriodUnselectedDays, setNewPeriodUnselectedDays] = useState<WorkingDay[]>([]);
 
   const solver = useTimetableSolver();
@@ -1552,11 +1594,9 @@ export default function App(): React.ReactElement {
     saveInstitutionToStorage(institution);
   }, [institution]);
 
-
   useEffect(() => {
     saveLockedSlotsToStorage(lockedSlots);
   }, [lockedSlots]);
-
 
   useEffect(() => {
     return () => {
@@ -1565,6 +1605,7 @@ export default function App(): React.ReactElement {
       }
     };
   }, []);
+
   const triggerShake = useCallback((msg: string): void => {
     setValidationError(msg);
     setShakeValidation(false);
@@ -1581,7 +1622,6 @@ export default function App(): React.ReactElement {
 
   const prevSolverRunningRef = useRef<boolean>(false);
 
-
   useEffect(() => {
     const wasRunning = prevSolverRunningRef.current;
     prevSolverRunningRef.current = Boolean(solver.isRunning);
@@ -1597,7 +1637,6 @@ export default function App(): React.ReactElement {
     }
   }, [solver.isRunning, solver, triggerShake]);
 
-  // Handle each finished result exactly once (not on every later edit/save).
   useEffect(() => {
     const res = solver.result as SolveResult | null | undefined;
     if (!res || handledResultRef.current === res) return;
@@ -1644,8 +1683,6 @@ export default function App(): React.ReactElement {
     if (msg) setStatusMessage(msg);
   }, []);
 
-  // Teacher/period assignments now live inside the draft/saved institution, so they follow
-  // Save, removal of classes/teachers/subjects and Reset like every other setting.
   const teacherPeriodAssignments = useMemo(() => readTeacherAssignments(draft), [draft]);
 
   const handleTeacherAssignmentsChange = useCallback(
@@ -1765,8 +1802,6 @@ export default function App(): React.ReactElement {
     prev: Institution,
     rule: Omit<PeriodAssignmentRule, 'id'>,
   ): Institution => {
-    // Rules are kept as data and applied to a copy of the availability when generating,
-    // so removing a rule can never wipe the teacher's own off-slots (Concessions).
     const filteredRules = readPeriodAssignmentRules(prev).filter(
       (r) =>
         !(
@@ -1848,9 +1883,11 @@ export default function App(): React.ReactElement {
     }
 
     try {
-      // The solver only understands allocations + teacher availability, so build that view
-      // of the saved data (assignments, disabled period-days and teacher period rules).
-      const { institution: solverInstitution, notes } = buildSolverInstitution(target);
+      const {
+        institution: solverInstitution,
+        lockedSlots: reservedSlots,
+        notes,
+      } = buildSolverInstitution(target);
       const diag = diagnoseInstitution(solverInstitution, 'Pre-check');
       if (diag.blocking) {
         setSolverSolutions(diag.exactSolutions);
@@ -1859,7 +1896,10 @@ export default function App(): React.ReactElement {
       }
       generateNotesRef.current = notes;
       setConfirmResetOpen(false);
-      solver.start({ institution: solverInstitution, lockedSlots });
+      solver.start({
+        institution: solverInstitution,
+        lockedSlots: [...lockedSlots, ...reservedSlots],
+      });
     } catch (err) {
       const reason =
         err instanceof Error && err.message
@@ -1956,6 +1996,7 @@ export default function App(): React.ReactElement {
     if (!payload) return;
     exportTimetableToPdfView(payload);
   };
+
   const handleSaveDraft = (): void => {
     if (!hasDraftChanges) {
       setValidationError('');
@@ -2480,21 +2521,24 @@ export default function App(): React.ReactElement {
       if (chosenScopeClass && chosenScopeClass !== 'ALL') {
         nextScopes[periodKey] = [chosenScopeClass];
       }
-      return writePeriodClassScopes(writeDisabledDaysByPeriod(
-        {
-          ...prev,
-          config: { ...prev.config, periods: updated },
-          teachers: prev.teachers.map((t) => ({
-            ...t,
-            availability: resizeAvailability(
-              t.availability,
-              prev.config.workingDays.length,
-              updated.length,
-            ),
-          })),
-        },
-        nextMap,
-      ), nextScopes);
+      return writePeriodClassScopes(
+        writeDisabledDaysByPeriod(
+          {
+            ...prev,
+            config: { ...prev.config, periods: updated },
+            teachers: prev.teachers.map((t) => ({
+              ...t,
+              availability: resizeAvailability(
+                t.availability,
+                prev.config.workingDays.length,
+                updated.length,
+              ),
+            })),
+          },
+          nextMap,
+        ),
+        nextScopes,
+      );
     }, `Added "${label}" to draft — click Save.`);
 
     setValidationError('');
@@ -2533,7 +2577,6 @@ export default function App(): React.ReactElement {
           ...r,
           periodIndex: r.periodIndex > indexToRemove ? r.periodIndex - 1 : r.periodIndex,
         }));
-      // Remove the period's column from every teacher's availability (not just truncate the end).
       const shiftedTeachers = prev.teachers.map((t) => ({
         ...t,
         availability: (t.availability ?? []).map((row) =>
@@ -2889,6 +2932,7 @@ export default function App(): React.ReactElement {
             )}
           </div>
         )}
+
         {solver.isRunning && !validationError && (
           <div className="alert-info" role="status">
             Generating timetable...
@@ -3364,7 +3408,7 @@ export default function App(): React.ReactElement {
               </div>
             );
           })()}
-          </section>
+        </section>
 
         <section className="generator-section">
           <div className="section-header-bar">
@@ -3540,7 +3584,7 @@ export default function App(): React.ReactElement {
             })()
           )}
 
-                  {actionTab !== 'days' && actionTab !== 'assign' && (
+          {actionTab !== 'days' && actionTab !== 'assign' && (
             <div className="mode-bar">
               <button
                 type="button"
@@ -4243,7 +4287,12 @@ export default function App(): React.ReactElement {
                   <option value="teaching">Teaching Period</option>
                   <option value="break">Break</option>
                 </select>
-                <PeriodClassSelect value={addPeriodClassSelection} classes={draft.classes} onChange={setAddPeriodClassSelection} ariaLabel="All Classes" />
+                <PeriodClassSelect
+                  value={addPeriodClassSelection}
+                  classes={draft.classes}
+                  onChange={setAddPeriodClassSelection}
+                  ariaLabel="All Classes"
+                />
                 <div className="time-control-group">
                   <input
                     type="time"
