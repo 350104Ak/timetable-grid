@@ -171,3 +171,5 @@ export function useTimetableSolver() {
     reset,
   };
 }
+
+export type UseTimetableSolver = ReturnType<typeof useTimetableSolver>;
