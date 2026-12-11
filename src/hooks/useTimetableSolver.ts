@@ -89,7 +89,7 @@ export function useTimetableSolver() {
 
       try {
         const worker = new Worker(
-          new URL('../workers/timetableSolver.worker.ts', import.meta.url),
+          new URL('../workers/solver.worker.ts', import.meta.url),
           { type: 'module' },
         );
         workerRef.current = worker;
