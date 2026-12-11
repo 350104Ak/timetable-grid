@@ -6,6 +6,10 @@ export interface SolverStartPayload {
   lockedSlots?: TimetableSlot[];
   strictMode?: boolean;
   flexibleMode?: boolean;
+  options?: {
+    seed?: number;
+    [key: string]: unknown;
+  };
 }
 
 export interface SolverErrorInfo {
@@ -13,16 +17,19 @@ export interface SolverErrorInfo {
   details?: string[];
 }
 
+export interface SolverProgressInfo {
+  placedSessions: number;
+  totalSessions: number;
+  phase: string;
+  message?: string;
+}
+
 export function useTimetableSolver() {
   const [result, setResult] = useState<SolveResult | null>(null);
   const [error, setError] = useState<SolverErrorInfo | null>(null);
   const [isRunning, setIsRunning] = useState<boolean>(false);
   const [status, setStatus] = useState<'idle' | 'running' | 'stopping'>('idle');
-  const [progress, setProgress] = useState<{
-    placedSessions: number;
-    totalSessions: number;
-    phase: string;
-  } | null>(null);
+  const [progress, setProgress] = useState<SolverProgressInfo | null>(null);
 
   const workerRef = useRef<Worker | null>(null);
 
@@ -40,7 +47,12 @@ export function useTimetableSolver() {
       setResult(null);
       setIsRunning(true);
       setStatus('running');
-      setProgress({ placedSessions: 0, totalSessions: 0, phase: 'Initializing solver' });
+      setProgress({
+        placedSessions: 0,
+        totalSessions: 0,
+        phase: 'Initializing solver',
+        message: 'Initializing solver',
+      });
 
       const strictMode = Boolean(
         payload.strictMode ??
@@ -52,9 +64,12 @@ export function useTimetableSolver() {
             payload.flexibleMode ??
               (payload.institution.config as unknown as Record<string, unknown>).flexibleFallback,
           );
+      const seed =
+        typeof payload.options?.seed === 'number' ? payload.options.seed : undefined;
 
       const configWithFlags = {
         ...payload.institution.config,
+        ...(seed !== undefined ? { seed } : {}),
         strictMode,
         strictConsecutive: strictMode,
         flexibleFallback: flexibleMode,
@@ -82,10 +97,12 @@ export function useTimetableSolver() {
         worker.onmessage = (event: MessageEvent) => {
           const data = event.data ?? {};
           if (data.type === 'progress') {
+            const phase = String(data.phase ?? 'Solving');
             setProgress({
               placedSessions: Number(data.placedSessions ?? 0),
               totalSessions: Number(data.totalSessions ?? 0),
-              phase: String(data.phase ?? 'Solving'),
+              phase,
+              message: typeof data.message === 'string' && data.message ? data.message : phase,
             });
             return;
           }
@@ -125,6 +142,7 @@ export function useTimetableSolver() {
           lockedSlots: payload.lockedSlots ?? [],
           strictMode,
           flexibleMode,
+          options: payload.options,
         });
       } catch (err) {
         setIsRunning(false);
