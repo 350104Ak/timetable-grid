@@ -2830,7 +2830,7 @@ export default function App(): React.ReactElement {
     prevSolverRunningRef.current = Boolean(solver.isRunning);
     if (!wasRunning || solver.isRunning) return;
 
-    const solverErr = solver.error;
+    const solverErr = solver.error; const solverDetailList = Array.isArray((solverErr as { details?: unknown })?.details) ? ((solverErr as { details: unknown[] }).details).map(String).filter(Boolean) : []; if (solverDetailList.length > 0) { setSolverSolutions(solverDetailList); }
     if (solverErr) {
       const errMsg = [solverErr.message, ...(solverErr.details ?? []).slice(0, 4)]
         .filter(Boolean)
@@ -4442,7 +4442,7 @@ export default function App(): React.ReactElement {
                 <div>
                   <strong>Exact Cause:</strong>
                 </div>
-                <div style={{ margin: '4px 0 10px 0' }}>{validationError}</div>
+                <div style={{ margin: '4px 0 10px 0' }}>{solverSolutions.length > 0 ? (<ul style={{ margin: '4px 0 0 18px', padding: 0 }}>{solverSolutions.map((item, i) => (<li key={i}>{item}</li>))}</ul>) : validationError}</div>
                 <div>
                   <strong>Exact Solution:</strong>
                 </div>

@@ -8,6 +8,7 @@ export interface SolverStartPayload {
   flexibleMode?: boolean;
   options?: {
     seed?: number;
+    maxMs?: number;
     [key: string]: unknown;
   };
 }
@@ -108,11 +109,16 @@ export function useTimetableSolver() {
           }
 
           if (data.type === 'error') {
+            const msg = String(data.message ?? 'Solver failed to generate a timetable.');
+            const detailsList =
+              Array.isArray(data.details) && data.details.length > 0
+                ? data.details.map(String)
+                : [msg];
             setIsRunning(false);
             setStatus('idle');
             setError({
-              message: String(data.message ?? 'Solver failed to generate a timetable.'),
-              details: Array.isArray(data.details) ? data.details.map(String) : undefined,
+              message: msg,
+              details: detailsList,
             });
             cleanupWorker();
             return;
@@ -128,10 +134,12 @@ export function useTimetableSolver() {
         };
 
         worker.onerror = (ev) => {
+          const errMsg = ev.message || 'Unexpected worker error while generating timetable.';
           setIsRunning(false);
           setStatus('idle');
           setError({
-            message: ev.message || 'Unexpected worker error while generating timetable.',
+            message: errMsg,
+            details: [errMsg],
           });
           cleanupWorker();
         };
@@ -145,11 +153,13 @@ export function useTimetableSolver() {
           options: payload.options,
         });
       } catch (err) {
+        const errMsg =
+          err instanceof Error ? err.message : 'Failed to start timetable solver worker.';
         setIsRunning(false);
         setStatus('idle');
         setError({
-          message:
-            err instanceof Error ? err.message : 'Failed to start timetable solver worker.',
+          message: errMsg,
+          details: [errMsg],
         });
       }
     },
