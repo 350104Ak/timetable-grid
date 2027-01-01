@@ -1,203 +1,132 @@
 import { useCallback, useRef, useState } from 'react';
 import type { Institution, SolveResult, TimetableSlot } from '../types/timetable';
 
-export interface SolverStartPayload {
-  institution: Institution;
-  lockedSlots?: TimetableSlot[];
-  strictMode?: boolean;
-  flexibleMode?: boolean;
-  options?: {
-    seed?: number;
-    maxMs?: number;
-    [key: string]: unknown;
-  };
-}
-
-export interface SolverErrorInfo {
-  message: string;
-  details?: string[];
-}
-
-export interface SolverProgressInfo {
+export interface SolverProgress {
   placedSessions: number;
   totalSessions: number;
   phase: string;
-  message?: string;
+  message: string;
+}
+
+export interface SolverError {
+  message: string;
+  details: string[];
 }
 
 export function useTimetableSolver() {
-  const [result, setResult] = useState<SolveResult | null>(null);
-  const [error, setError] = useState<SolverErrorInfo | null>(null);
-  const [isRunning, setIsRunning] = useState<boolean>(false);
-  const [status, setStatus] = useState<'idle' | 'running' | 'stopping'>('idle');
-  const [progress, setProgress] = useState<SolverProgressInfo | null>(null);
-
   const workerRef = useRef<Worker | null>(null);
+  const [isSolving, setIsSolving] = useState(false);
+  const [progress, setProgress] = useState<SolverProgress | null>(null);
+  const [error, setError] = useState<SolverError | null>(null);
+  const [result, setResult] = useState<SolveResult | null>(null);
 
-  const cleanupWorker = useCallback(() => {
-    if (workerRef.current) {
-      workerRef.current.terminate();
-      workerRef.current = null;
-    }
-  }, []);
-
-  const start = useCallback(
-    (payload: SolverStartPayload) => {
-      cleanupWorker();
-      setError(null);
-      setResult(null);
-      setIsRunning(true);
-      setStatus('running');
-      setProgress({
-        placedSessions: 0,
-        totalSessions: 0,
-        phase: 'Initializing solver',
-        message: 'Initializing solver',
-      });
-
-      const strictMode = Boolean(
-        payload.strictMode ??
-          (payload.institution.config as unknown as Record<string, unknown>).strictMode,
-      );
-      const flexibleMode = strictMode
-        ? false
-        : Boolean(
-            payload.flexibleMode ??
-              (payload.institution.config as unknown as Record<string, unknown>).flexibleFallback,
-          );
-      const seed =
-        typeof payload.options?.seed === 'number' ? payload.options.seed : undefined;
-
-      const configWithFlags = {
-        ...payload.institution.config,
-        ...(seed !== undefined ? { seed } : {}),
-        strictMode,
-        strictConsecutive: strictMode,
-        flexibleFallback: flexibleMode,
-      } as Institution['config'];
-
-      const preparedInstitution: Institution = {
-        ...payload.institution,
-        config: configWithFlags,
-        constraints: {
-          ...payload.institution.constraints,
-          hard: {
-            ...payload.institution.constraints.hard,
-            teacherAvailability: true,
-          },
-        },
-      };
-
-      try {
-        const worker = new Worker(
-          new URL('../workers/solver.worker.ts', import.meta.url),
-          { type: 'module' },
-        );
-        workerRef.current = worker;
-
-        worker.onmessage = (event: MessageEvent) => {
-          const data = event.data ?? {};
-          if (data.type === 'progress') {
-            const phase = String(data.phase ?? 'Solving');
-            setProgress({
-              placedSessions: Number(data.placedSessions ?? 0),
-              totalSessions: Number(data.totalSessions ?? 0),
-              phase,
-              message: typeof data.message === 'string' && data.message ? data.message : phase,
-            });
-            return;
-          }
-
-          if (data.type === 'error') {
-            const msg = String(data.message ?? 'Solver failed to generate a timetable.');
-            const detailsList =
-              Array.isArray(data.details) && data.details.length > 0
-                ? data.details.map(String)
-                : [msg];
-            setIsRunning(false);
-            setStatus('idle');
-            setError({
-              message: msg,
-              details: detailsList,
-            });
-            cleanupWorker();
-            return;
-          }
-
-          if (data.type === 'done' || data.result) {
-            const solveResult = (data.result ?? data) as SolveResult;
-            setResult(solveResult);
-            setIsRunning(false);
-            setStatus('idle');
-            cleanupWorker();
-          }
-        };
-
-        worker.onerror = (ev) => {
-          const errMsg = ev.message || 'Unexpected worker error while generating timetable.';
-          setIsRunning(false);
-          setStatus('idle');
-          setError({
-            message: errMsg,
-            details: [errMsg],
-          });
-          cleanupWorker();
-        };
-
-        worker.postMessage({
-          type: 'start',
-          institution: preparedInstitution,
-          lockedSlots: payload.lockedSlots ?? [],
-          strictMode,
-          flexibleMode,
-          options: payload.options,
-        });
-      } catch (err) {
-        const errMsg =
-          err instanceof Error ? err.message : 'Failed to start timetable solver worker.';
-        setIsRunning(false);
-        setStatus('idle');
-        setError({
-          message: errMsg,
-          details: [errMsg],
-        });
-      }
-    },
-    [cleanupWorker],
-  );
-
-  const stopAndKeepBest = useCallback(() => {
-    setStatus('stopping');
+  const stop = useCallback(() => {
     workerRef.current?.postMessage({ type: 'stop' });
   }, []);
 
   const cancel = useCallback(() => {
     workerRef.current?.postMessage({ type: 'cancel' });
-    cleanupWorker();
-    setIsRunning(false);
-    setStatus('idle');
-  }, [cleanupWorker]);
+    workerRef.current?.terminate();
+    workerRef.current = null;
+    setIsSolving(false);
+  }, []);
 
-  const reset = useCallback(() => {
-    cleanupWorker();
-    setResult(null);
-    setError(null);
-    setIsRunning(false);
-    setStatus('idle');
-    setProgress(null);
-  }, [cleanupWorker]);
+  const solve = useCallback(
+    (
+      institution: Institution,
+      lockedSlots: TimetableSlot[],
+      opts?: {
+        strictMode?: boolean;
+        flexibleMode?: boolean;
+        seed?: number;
+        maxMs?: number;
+      },
+    ) => {
+      if (workerRef.current) {
+        workerRef.current.terminate();
+        workerRef.current = null;
+      }
+
+      const strictMode = Boolean(opts?.strictMode);
+      const flexibleMode = strictMode ? false : Boolean(opts?.flexibleMode);
+
+      setError(null);
+      setResult(null);
+      setIsSolving(true);
+      setProgress({
+        placedSessions: 0,
+        totalSessions: 0,
+        phase: 'Initializing',
+        message: 'Starting solver worker...',
+      });
+
+      const worker = new Worker(
+        new URL('../workers/solver.worker.ts', import.meta.url),
+        { type: 'module' },
+      );
+      workerRef.current = worker;
+
+      worker.onmessage = (event: MessageEvent) => {
+        const data = event.data;
+        if (!data) return;
+
+        if (data.type === 'progress') {
+          setProgress({
+            placedSessions: Number(data.placedSessions ?? 0),
+            totalSessions: Number(data.totalSessions ?? 0),
+            phase: String(data.phase ?? 'Solving'),
+            message: String(data.message ?? ''),
+          });
+        } else if (data.type === 'done') {
+          setResult(data.result as SolveResult);
+          setIsSolving(false);
+          worker.terminate();
+          workerRef.current = null;
+        } else if (data.type === 'error') {
+          setError({
+            message: String(data.message ?? 'Solver failed'),
+            details: Array.isArray(data.details)
+              ? data.details.map(String)
+              : [String(data.message ?? 'Solver failed')],
+          });
+          setIsSolving(false);
+          worker.terminate();
+          workerRef.current = null;
+        }
+      };
+
+      worker.onerror = (ev) => {
+        setError({
+          message: ev.message || 'Worker runtime error',
+          details: [ev.message || 'Worker runtime error'],
+        });
+        setIsSolving(false);
+        worker.terminate();
+        workerRef.current = null;
+      };
+
+      worker.postMessage({
+        type: 'start',
+        institution,
+        lockedSlots,
+        strictMode,
+        flexibleMode,
+        options: {
+          seed: opts?.seed,
+          maxMs: opts?.maxMs ?? 7000,
+        },
+      });
+    },
+    [],
+  );
 
   return {
-    result,
-    error,
-    isRunning,
-    status,
-    progress,
-    start,
-    stopAndKeepBest,
+    solve,
+    stop,
     cancel,
-    reset,
+    isSolving,
+    progress,
+    error,
+    result,
   };
 }
-
-export type UseTimetableSolver = ReturnType<typeof useTimetableSolver>;

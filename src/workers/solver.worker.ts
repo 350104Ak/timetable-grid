@@ -27,15 +27,24 @@ interface ControlMessage {
 
 type WorkerIncomingMessage = StartMessage | ControlMessage;
 
-interface DiagnosticItem {
-  code: 'TEACHER_OVERLOAD' | 'TEACHER_OFF_DAY' | 'TEACHER_BLOCKED_SLOT' | 'TEACHER_MIN_DAY' | 'TEACHER_MAX_CONT' | 'CLASS_CAPACITY' | 'LOCK_CONFLICT';
-  severity: 'HARD' | 'SOFT';
-  teacherName?: string;
-  className?: string;
-  subjectName?: string;
-  slot?: string;
-  exactCause: string;
-  exactFix: string;
+interface ConcessionOverride {
+  teacherId: string;
+  field: 'maxPerDay' | 'minPerDay' | 'maxContinuous' | 'unavailableSlots';
+  label: string;
+}
+
+interface RelaxationCandidate {
+  overrides: ConcessionOverride[];
+  unplacedCount: number;
+  summary: string;
+}
+
+interface TeacherConcessionData {
+  maxContinuous: number;
+  maxPerDay: number;
+  minPerDay: number;
+  offDays: Set<string>;
+  unavailableSlots: Set<string>;
 }
 
 let cancelled = false;
@@ -65,7 +74,33 @@ function getConfigDaysAndPeriods(institution: Institution): {
   return { days, periodsPerDay };
 }
 
-function getTeacherConcessions(teacher: Teacher, institution: Institution) {
+function getAssignments(institution: Institution): LooseRecord[] {
+  const anyInst = institution as unknown as LooseRecord;
+  if (Array.isArray(anyInst.assignments) && anyInst.assignments.length > 0) {
+    return anyInst.assignments as LooseRecord[];
+  }
+  if (Array.isArray(anyInst.subjectAssignments)) {
+    return anyInst.subjectAssignments as LooseRecord[];
+  }
+  return [];
+}
+
+function getAllSlotKeys(institution: Institution): string[] {
+  const { days, periodsPerDay } = getConfigDaysAndPeriods(institution);
+  const keys: string[] = [];
+  for (const d of days) {
+    for (let p = 1; p <= periodsPerDay; p++) {
+      keys.push(slotKey(d, p));
+    }
+  }
+  return keys;
+}
+
+function getTeacherConcessions(
+  teacher: Teacher,
+  institution: Institution,
+  overrides: ConcessionOverride[] = [],
+): TeacherConcessionData {
   const anyTeacher = teacher as unknown as LooseRecord;
   const anyInst = institution as unknown as LooseRecord;
   const concessionMap =
@@ -74,7 +109,7 @@ function getTeacherConcessions(teacher: Teacher, institution: Institution) {
     {};
   const tConc = concessionMap[teacher.id] ?? concessionMap[teacher.name] ?? {};
 
-  const maxContinuous =
+  let maxContinuous =
     Number(
       anyTeacher.maxContinuous ??
         anyTeacher.maxConsecutive ??
@@ -83,7 +118,7 @@ function getTeacherConcessions(teacher: Teacher, institution: Institution) {
         0,
     ) || 0;
 
-  const maxPerDay =
+  let maxPerDay =
     Number(
       anyTeacher.maxPerDay ??
         anyTeacher.maxPeriodsPerDay ??
@@ -92,7 +127,7 @@ function getTeacherConcessions(teacher: Teacher, institution: Institution) {
         0,
     ) || 0;
 
-  const minPerDay =
+  let minPerDay =
     Number(
       anyTeacher.minPerDay ??
         anyTeacher.minPeriodsPerDay ??
@@ -101,6 +136,7 @@ function getTeacherConcessions(teacher: Teacher, institution: Institution) {
         0,
     ) || 0;
 
+  // Off days are NEVER relaxed automatically (user requirement: blocked days cannot be changed)
   const offDays = new Set<string>(
     [
       ...((Array.isArray(anyTeacher.offDays) ? anyTeacher.offDays : []) as string[]),
@@ -124,6 +160,14 @@ function getTeacherConcessions(teacher: Teacher, institution: Institution) {
         : []) as string[]),
     ].map(String),
   );
+
+  for (const ov of overrides) {
+    if (ov.teacherId !== teacher.id) continue;
+    if (ov.field === 'maxPerDay') maxPerDay = 0;
+    if (ov.field === 'minPerDay') minPerDay = 0;
+    if (ov.field === 'maxContinuous') maxContinuous = 0;
+    if (ov.field === 'unavailableSlots') unavailableSlots.clear();
+  }
 
   return { maxContinuous, maxPerDay, minPerDay, offDays, unavailableSlots };
 }
@@ -161,245 +205,24 @@ function getClassReservedKeys(
   return reserved;
 }
 
-function getAssignments(institution: Institution): LooseRecord[] {
-  const anyInst = institution as unknown as LooseRecord;
-  if (Array.isArray(anyInst.assignments) && anyInst.assignments.length > 0) {
-    return anyInst.assignments as LooseRecord[];
-  }
-  if (Array.isArray(anyInst.subjectAssignments)) {
-    return anyInst.subjectAssignments as LooseRecord[];
-  }
-  return [];
+interface SessionUnit {
+  id: string;
+  classId: string;
+  className: string;
+  subjectId: string;
+  subjectName: string;
+  teacherId: string;
+  teacherName: string;
 }
 
-function getAllSlotKeys(institution: Institution): string[] {
-  const { days, periodsPerDay } = getConfigDaysAndPeriods(institution);
-  const keys: string[] = [];
-  for (const d of days) {
-    for (let p = 1; p <= periodsPerDay; p++) {
-      keys.push(slotKey(d, p));
-    }
-  }
-  return keys;
-}
-
-function buildDiagnostics(
-  institution: Institution,
-  lockedSlots: TimetableSlot[],
-  strictMode: boolean,
-): DiagnosticItem[] {
-  const items: DiagnosticItem[] = [];
-  const { days, periodsPerDay } = getConfigDaysAndPeriods(institution);
-  const totalDays = days.length;
-  const teachers = institution.teachers ?? [];
-  const classes = institution.classes ?? [];
-  const assignments = getAssignments(institution);
-
-  const lockedByClass = new Map<string, TimetableSlot[]>();
-  const lockedByTeacher = new Map<string, TimetableSlot[]>();
-
-  for (const ls of lockedSlots) {
-    const anyLs = ls as unknown as LooseRecord;
-    const cKey = String(anyLs.classId ?? anyLs.className ?? '');
-    const tKey = String(anyLs.teacherId ?? anyLs.teacherName ?? '');
-    if (cKey) lockedByClass.set(cKey, [...(lockedByClass.get(cKey) ?? []), ls]);
-    if (tKey) lockedByTeacher.set(tKey, [...(lockedByTeacher.get(tKey) ?? []), ls]);
-  }
-
-  // 1. Class capacity & reserve/lock checks
-  for (const cls of classes) {
-    const clsAssignments = assignments.filter(
-      (a) =>
-        String(a.classId ?? '') === cls.id ||
-        String(a.className ?? '') === cls.name,
-    );
-    const neededPeriods = clsAssignments.reduce(
-      (sum, a) => sum + Number(a.periodsPerWeek ?? a.periods ?? 0),
-      0,
-    );
-    const reservedKeys = getClassReservedKeys(cls, institution);
-    const usableSlots = Math.max(0, totalDays * periodsPerDay - reservedKeys.size);
-
-    if (neededPeriods > usableSlots) {
-      items.push({
-        code: 'CLASS_CAPACITY',
-        severity: 'HARD',
-        className: cls.name,
-        exactCause: `Class ${cls.name}: ആകെ ${neededPeriods} പീരിയഡ് ആവശ്യമുണ്ട്; Reserved/Blocked (${reservedKeys.size}) കഴിച്ച് ${usableSlots} സ്ലോട്ടുകൾ മാത്രമേ ഉള്ളൂ.`,
-        exactFix: `Classes / Reserve → Class ${cls.name}-ന്റെ Reserved/Blocked സ്ലോട്ടുകൾ കുറയ്ക്കുക അല്ലെങ്കിൽ ആകെ പീരിയഡുകൾ ${usableSlots}-ൽ താഴെയാക്കുക.`,
-      });
-    }
-
-    const clsLocked = lockedByClass.get(cls.id) ?? lockedByClass.get(cls.name) ?? [];
-    for (const ls of clsLocked) {
-      const anyLs = ls as unknown as LooseRecord;
-      const d = normalizeDay(String(anyLs.day ?? ''));
-      const p = Number(anyLs.period ?? 0);
-      if (d && p > 0 && reservedKeys.has(slotKey(d, p))) {
-        items.push({
-          code: 'LOCK_CONFLICT',
-          severity: 'HARD',
-          className: cls.name,
-          slot: `${d} P${p}`,
-          exactCause: `Class ${cls.name} (${d}, P${p}): Lock ചെയ്ത സ്ലോട്ട് Reserved/Blocked ആയി മാർക്ക് ചെയ്തിരിക്കുന്നു.`,
-          exactFix: `Reserve/Lock Grid → ${d} Period ${p}-ലെ Reserve മാറ്റുക അല്ലെങ്കിൽ ആ Lock അൺലോക്ക് ചെയ്യുക.`,
-        });
-      }
-    }
-  }
-
-  // 2. Teacher concessions & capacity checks
-  for (const teacher of teachers) {
-    const tAssignments = assignments.filter(
-      (a) =>
-        String(a.teacherId ?? '') === teacher.id ||
-        String(a.teacherName ?? '') === teacher.name ||
-        (Array.isArray(a.teacherIds) && a.teacherIds.includes(teacher.id)),
-    );
-    const assignedPeriods = tAssignments.reduce(
-      (sum, a) => sum + Number(a.periodsPerWeek ?? a.periods ?? 0),
-      0,
-    );
-    const conc = getTeacherConcessions(teacher, institution);
-    const activeDays = days.filter((d) => !conc.offDays.has(d));
-
-    let availableSlots = 0;
-    for (const d of activeDays) {
-      for (let p = 1; p <= periodsPerDay; p++) {
-        const k = slotKey(d, p);
-        if (!conc.unavailableSlots.has(k) && !conc.unavailableSlots.has(String(p))) {
-          availableSlots++;
-        }
-      }
-    }
-
-    const maxByDaily =
-      conc.maxPerDay > 0 ? conc.maxPerDay * activeDays.length : Infinity;
-    const effectiveMax = Math.min(availableSlots, maxByDaily);
-
-    if (assignedPeriods > effectiveMax) {
-      const breakdown: string[] = [];
-      if (conc.maxPerDay > 0 && conc.maxPerDay * activeDays.length < assignedPeriods) {
-        breakdown.push(
-          `Max/Day=${conc.maxPerDay} × Active Days(${activeDays.length}) = ${conc.maxPerDay * activeDays.length}`,
-        );
-      }
-      if (conc.offDays.size > 0) {
-        breakdown.push(`Off Days=${Array.from(conc.offDays).join(', ')}`);
-      }
-      if (conc.unavailableSlots.size > 0) {
-        breakdown.push(`Blocked=${conc.unavailableSlots.size}`);
-      }
-      items.push({
-        code: 'TEACHER_OVERLOAD',
-        severity: 'HARD',
-        teacherName: teacher.name,
-        exactCause: `Teacher ${teacher.name}: ${assignedPeriods} പീരിയഡ് അസൈൻ ചെയ്തിട്ടുണ്ട്; പരമാവധി അനുവദനീയമായത് ${effectiveMax} മാത്രം (${breakdown.join(', ') || 'Slot limit'}).`,
-        exactFix: `Concessions → ${teacher.name}-ന്റെ Max/Day കൂട്ടുക, Off/Blocked സ്ലോട്ടുകൾ നീക്കുക, അല്ലെങ്കിൽ ${assignedPeriods - effectiveMax} പീരിയഡ് മറ്റൊരു ടീച്ചർക്ക് മാറ്റുക.`,
-      });
-    }
-
-    if (strictMode && conc.minPerDay > 0 && assignedPeriods > 0) {
-      const minRequired = conc.minPerDay * activeDays.length;
-      if (assignedPeriods < minRequired) {
-        items.push({
-          code: 'TEACHER_MIN_DAY',
-          severity: 'HARD',
-          teacherName: teacher.name,
-          exactCause: `Teacher ${teacher.name} (Hard Mode): Min/Day=${conc.minPerDay} പ്രകാരം ${minRequired} പീരിയഡ് വേണം; ഉള്ളത് ${assignedPeriods} മാത്രം.`,
-          exactFix: `Concessions → ${teacher.name}-ന്റെ Min/Day കുറയ്ക്കുക, കൂടുതൽ പീരിയഡ് നൽകുക, അല്ലെങ്കിൽ Soft Mode-ലേക്ക് മാറ്റുക.`,
-        });
-      }
-    }
-
-    if (conc.maxContinuous > 0 && periodsPerDay > 0) {
-      for (const a of tAssignments) {
-        const pCount = Number(a.periodsPerWeek ?? a.periods ?? 0);
-        const clsName = String(a.className ?? a.classId ?? '');
-        if (pCount > conc.maxContinuous * totalDays) {
-          items.push({
-            code: 'TEACHER_MAX_CONT',
-            severity: 'SOFT',
-            teacherName: teacher.name,
-            className: clsName,
-            exactCause: `Teacher ${teacher.name} (Class ${clsName}): Max Continuous=${conc.maxContinuous} നിയന്ത്രണം കാരണം ${pCount} പീരിയഡുകൾ വിന്യസിക്കാൻ പ്രയാസം.`,
-            exactFix: `Concessions → ${teacher.name}-ന്റെ Max Continuous കൂട്ടുക അല്ലെങ്കിൽ ക്ലാസ് വിഭജിക്കുക.`,
-          });
-        }
-      }
-    }
-
-    const tLocked = lockedByTeacher.get(teacher.id) ?? lockedByTeacher.get(teacher.name) ?? [];
-    for (const ls of tLocked) {
-      const anyLs = ls as unknown as LooseRecord;
-      const d = normalizeDay(String(anyLs.day ?? ''));
-      const p = Number(anyLs.period ?? 0);
-      if (d && conc.offDays.has(d)) {
-        items.push({
-          code: 'TEACHER_OFF_DAY',
-          severity: 'HARD',
-          teacherName: teacher.name,
-          slot: `${d} P${p}`,
-          exactCause: `Teacher ${teacher.name} (${d}, P${p}): Lock ചെയ്ത ദിവസം ടീച്ചറുടെ Off Day ആണ്.`,
-          exactFix: `Concessions / Locks → ${teacher.name}-ന്റെ ${d} Off Day മാറ്റുക അല്ലെങ്കിൽ ആ Lock നീക്കുക.`,
-        });
-      } else if (
-        d &&
-        p > 0 &&
-        (conc.unavailableSlots.has(slotKey(d, p)) || conc.unavailableSlots.has(String(p)))
-      ) {
-        items.push({
-          code: 'TEACHER_BLOCKED_SLOT',
-          severity: 'HARD',
-          teacherName: teacher.name,
-          slot: `${d} P${p}`,
-          exactCause: `Teacher ${teacher.name} (${d}, P${p}): Lock ചെയ്ത സ്ലോട്ട് ടീച്ചർക്ക് Blocked ആണ്.`,
-          exactFix: `Concessions / Locks → ${teacher.name}-ന്റെ ${d} P${p} unblock ചെയ്യുക.`,
-        });
-      }
-    }
-  }
-
-  return items;
-}
-
-function solveTimetable(
-  institution: Institution,
-  lockedSlots: TimetableSlot[],
-  strictMode: boolean,
-  flexibleMode: boolean,
-  seed: number,
-  maxMs: number,
-): { result?: SolveResult; errorMessage?: string; details?: string[] } {
-  const startTime = Date.now();
-  const diagnostics = buildDiagnostics(institution, lockedSlots, strictMode);
-
-  // HARD MODE (Strict): Stop immediately with exact teacher/class/lock diagnostics
-  if (strictMode && diagnostics.length > 0) {
-    const detailedLines = diagnostics.map(
-      (d, i) =>
-        `${i + 1}. [HARD - ${d.code}] ${d.exactCause} → Fix: ${d.exactFix}`,
-    );
-    return {
-      errorMessage: `Hard Mode Blocked: ${diagnostics[0].exactCause}`,
-      details: detailedLines,
-    };
-  }
-
-  const { days, periodsPerDay } = getConfigDaysAndPeriods(institution);
+function buildSessions(institution: Institution): {
+  sessions: SessionUnit[];
+  classById: Map<string, ClassGroup>;
+  teacherById: Map<string, Teacher>;
+} {
   const classes = institution.classes ?? [];
   const teachers = institution.teachers ?? [];
   const assignments = getAssignments(institution);
-
-  interface SessionUnit {
-    id: string;
-    classId: string;
-    className: string;
-    subjectId: string;
-    subjectName: string;
-    teacherId: string;
-    teacherName: string;
-  }
 
   const classById = new Map<string, ClassGroup>();
   for (const c of classes) classById.set(c.id, c);
@@ -428,23 +251,44 @@ function solveTimetable(
     }
   }
 
-  let rngState = (seed || 123456) >>> 0;
+  return { sessions, classById, teacherById };
+}
+
+function runPlacementPass(
+  institution: Institution,
+  lockedSlots: TimetableSlot[],
+  sessions: SessionUnit[],
+  classById: Map<string, ClassGroup>,
+  teacherById: Map<string, Teacher>,
+  options: {
+    allowOffDayViolation: boolean;
+    allowReservedViolation: boolean;
+    allowTeacherBlockedViolation: boolean;
+    allowMaxPerDayViolation: boolean;
+    allowMaxContinuousViolation: boolean;
+    overrides: ConcessionOverride[];
+    restarts: number;
+    seed: number;
+    deadline: number;
+  },
+): {
+  placed: LooseRecord[];
+  unplaced: SessionUnit[];
+  violations: string[];
+} {
+  const { days, periodsPerDay } = getConfigDaysAndPeriods(institution);
+  let rngState = (options.seed || 123456) >>> 0;
   const rand = () => {
     rngState = (1664525 * rngState + 1013904223) >>> 0;
     return rngState / 0xffffffff;
   };
 
-  const allKeys = getAllSlotKeys(institution);
-  const totalSessions = sessions.length;
-
   let bestPlaced: LooseRecord[] = [];
   let bestUnplaced: SessionUnit[] = [...sessions];
   let bestViolations: string[] = [];
 
-  const restarts = flexibleMode ? 20 : 12;
-
-  for (let r = 0; r < restarts; r++) {
-    if (cancelled || stopRequested || Date.now() - startTime > maxMs) break;
+  for (let r = 0; r < options.restarts; r++) {
+    if (cancelled || stopRequested || Date.now() > options.deadline) break;
 
     const classBusy = new Set<string>();
     const teacherBusy = new Set<string>();
@@ -496,12 +340,12 @@ function solveTimetable(
     const ordered = [...remainingSessions].sort(() => rand() - 0.5);
 
     for (const s of ordered) {
-      if (cancelled || Date.now() - startTime > maxMs) break;
+      if (cancelled || Date.now() > options.deadline) break;
 
       const tchr = teacherById.get(s.teacherId);
       const cls = classById.get(s.classId);
       const conc = tchr
-        ? getTeacherConcessions(tchr, institution)
+        ? getTeacherConcessions(tchr, institution, options.overrides)
         : {
             maxContinuous: 0,
             maxPerDay: 0,
@@ -511,28 +355,36 @@ function solveTimetable(
           };
       const clsReserved = cls ? getClassReservedKeys(cls, institution) : new Set<string>();
 
-      const candidates: { day: string; period: number; score: number; note?: string }[] = [];
+      const candidates: {
+        day: string;
+        period: number;
+        score: number;
+        notes: string[];
+      }[] = [];
 
       for (const d of days) {
         const isOff = conc.offDays.has(d);
-        if (!flexibleMode && isOff) continue;
+        if (isOff && !options.allowOffDayViolation) continue;
 
         const currentDayLoad = teacherDayCount.get(`${s.teacherId}::${d}`) ?? 0;
         const overDaily = conc.maxPerDay > 0 && currentDayLoad >= conc.maxPerDay;
-        if (!flexibleMode && overDaily) continue;
+        if (overDaily && !options.allowMaxPerDayViolation) continue;
 
         for (let p = 1; p <= periodsPerDay; p++) {
           const sk = slotKey(d, p);
-          const cKey = `${s.classId}::${d}::${p}`;
-          const tKey = `${s.teacherId}::${d}::${p}`;
-
-          if (classBusy.has(cKey) || teacherBusy.has(tKey)) continue;
+          if (
+            classBusy.has(`${s.classId}::${d}::${p}`) ||
+            teacherBusy.has(`${s.teacherId}::${d}::${p}`)
+          ) {
+            continue;
+          }
 
           const isReserved = clsReserved.has(sk);
+          if (isReserved && !options.allowReservedViolation) continue;
+
           const isBlocked =
             conc.unavailableSlots.has(sk) || conc.unavailableSlots.has(String(p));
-
-          if (!flexibleMode && (isReserved || isBlocked)) continue;
+          if (isBlocked && !options.allowTeacherBlockedViolation) continue;
 
           let run = 1;
           if (conc.maxContinuous > 0) {
@@ -546,41 +398,35 @@ function solveTimetable(
               run++;
               next++;
             }
-            if (!flexibleMode && run > conc.maxContinuous) continue;
+            if (run > conc.maxContinuous && !options.allowMaxContinuousViolation) {
+              continue;
+            }
           }
 
           let score = rand() * 10;
           const notes: string[] = [];
-
-          if (flexibleMode) {
-            if (isOff) {
-              score -= 120;
-              notes.push(`Off Day (${d}) ലംഘിച്ചു`);
-            }
-            if (isReserved) {
-              score -= 90;
-              notes.push(`Reserved slot (${d} P${p}) ഉപയോഗിച്ചു`);
-            }
-            if (overDaily) {
-              score -= 70;
-              notes.push(`Max/Day (${conc.maxPerDay}) കടന്നു`);
-            }
-            if (isBlocked) {
-              score -= 80;
-              notes.push(`Blocked slot (${d} P${p}) ഉപയോഗിച്ചു`);
-            }
-            if (conc.maxContinuous > 0 && run > conc.maxContinuous) {
-              score -= 50;
-              notes.push(`Max Continuous (${conc.maxContinuous}) കടന്നു`);
-            }
+          if (isOff) {
+            score -= 150;
+            notes.push(`Off-day (${d})`);
+          }
+          if (isReserved) {
+            score -= 110;
+            notes.push(`Reserved (${d} P${p})`);
+          }
+          if (isBlocked) {
+            score -= 95;
+            notes.push(`Blocked (${d} P${p})`);
+          }
+          if (overDaily) {
+            score -= 75;
+            notes.push(`Max/Day (${conc.maxPerDay})`);
+          }
+          if (conc.maxContinuous > 0 && run > conc.maxContinuous) {
+            score -= 55;
+            notes.push(`MaxCont (${conc.maxContinuous})`);
           }
 
-          candidates.push({
-            day: d,
-            period: p,
-            score,
-            note: notes.length > 0 ? notes.join(', ') : undefined,
-          });
+          candidates.push({ day: d, period: p, score, notes });
         }
       }
 
@@ -601,70 +447,303 @@ function solveTimetable(
           day: chosen.day,
           period: chosen.period,
         });
-        if (chosen.note) {
+        if (chosen.notes.length > 0) {
           violations.push(
-            `[SOFT] ${s.teacherName} (Class ${s.className}, ${chosen.day} P${chosen.period}): ${chosen.note}`,
+            `${s.teacherName} (Class ${s.className}, ${chosen.day} P${chosen.period}): ${chosen.notes.join(', ')}`,
           );
         }
       }
     }
 
-    if (placed.length > bestPlaced.length) {
+    if (
+      placed.length > bestPlaced.length ||
+      (placed.length === bestPlaced.length && violations.length < bestViolations.length)
+    ) {
       bestPlaced = placed;
       bestUnplaced = unplaced;
       bestViolations = violations;
     }
 
-    self.postMessage({
-      type: 'progress',
-      placedSessions: bestPlaced.length,
-      totalSessions,
-      phase: `${flexibleMode ? 'Soft' : 'Normal'} Pass ${r + 1}/${restarts}`,
-      message: `${flexibleMode ? 'Soft' : 'Normal'} Pass ${r + 1}/${restarts}: ${bestPlaced.length}/${totalSessions} slots placed`,
-    });
-
-    if (bestUnplaced.length === 0) break;
+    if (bestUnplaced.length === 0 && bestViolations.length === 0) break;
   }
 
-  // NORMAL MODE (not strict, not flexible): if unplaced > 0, return exact teacher/class diagnostics
-  if (!flexibleMode && bestUnplaced.length > 0) {
-    const grouped = new Map<string, number>();
-    for (const u of bestUnplaced) {
-      const key = `${u.teacherName} | Class ${u.className} | ${u.subjectName}`;
-      grouped.set(key, (grouped.get(key) ?? 0) + 1);
+  return {
+    placed: bestPlaced,
+    unplaced: bestUnplaced,
+    violations: bestViolations,
+  };
+}
+
+function findBestSingleConcessionRelaxations(
+  institution: Institution,
+  lockedSlots: TimetableSlot[],
+  sessions: SessionUnit[],
+  classById: Map<string, ClassGroup>,
+  teacherById: Map<string, Teacher>,
+  baselineUnplaced: number,
+  seed: number,
+  deadline: number,
+): RelaxationCandidate[] {
+  const teachers = institution.teachers ?? [];
+  const candidates: ConcessionOverride[] = [];
+
+  for (const t of teachers) {
+    const conc = getTeacherConcessions(t, institution);
+    if (conc.maxPerDay > 0) {
+      candidates.push({
+        teacherId: t.id,
+        field: 'maxPerDay',
+        label: `${t.name} -> Remove Max/Day (${conc.maxPerDay})`,
+      });
+    }
+    if (conc.minPerDay > 0) {
+      candidates.push({
+        teacherId: t.id,
+        field: 'minPerDay',
+        label: `${t.name} -> Remove Min/Day (${conc.minPerDay})`,
+      });
+    }
+    if (conc.maxContinuous > 0) {
+      candidates.push({
+        teacherId: t.id,
+        field: 'maxContinuous',
+        label: `${t.name} -> Remove Max Continuous (${conc.maxContinuous})`,
+      });
+    }
+    if (conc.unavailableSlots.size > 0) {
+      candidates.push({
+        teacherId: t.id,
+        field: 'unavailableSlots',
+        label: `${t.name} -> Clear Blocked Periods (${conc.unavailableSlots.size})`,
+      });
+    }
+  }
+
+  const results: RelaxationCandidate[] = [];
+
+  // Test single-teacher concession removals first (keeping offDays intact)
+  for (const cand of candidates) {
+    if (Date.now() > deadline) break;
+    const pass = runPlacementPass(
+      institution,
+      lockedSlots,
+      sessions,
+      classById,
+      teacherById,
+      {
+        allowOffDayViolation: false,
+        allowReservedViolation: false,
+        allowTeacherBlockedViolation: false,
+        allowMaxPerDayViolation: false,
+        allowMaxContinuousViolation: false,
+        overrides: [cand],
+        restarts: 3,
+        seed: seed + 17,
+        deadline,
+      },
+    );
+    if (pass.unplaced.length < baselineUnplaced) {
+      results.push({
+        overrides: [cand],
+        unplacedCount: pass.unplaced.length,
+        summary: `${cand.label} => Remaining unplaced: ${pass.unplaced.length} (from ${baselineUnplaced})`,
+      });
+    }
+  }
+
+  results.sort((a, b) => a.unplacedCount - b.unplacedCount);
+  return results.slice(0, 5);
+}
+
+function solveTimetable(
+  institution: Institution,
+  lockedSlots: TimetableSlot[],
+  strictMode: boolean,
+  flexibleMode: boolean,
+  seed: number,
+  maxMs: number,
+): { result?: SolveResult; errorMessage?: string; details?: string[] } {
+  const deadline = Date.now() + maxMs;
+  const { sessions, classById, teacherById } = buildSessions(institution);
+  const allKeys = getAllSlotKeys(institution);
+
+  self.postMessage({
+    type: 'progress',
+    placedSessions: 0,
+    totalSessions: sessions.length,
+    phase: strictMode ? 'Hard Mode Check' : flexibleMode ? 'Soft Mode Solver' : 'Standard Solver',
+    message: 'Analyzing constraints and placing sessions...',
+  });
+
+  // 1. Strict / Hard Mode: NO concession violations allowed
+  if (strictMode) {
+    const hardPass = runPlacementPass(
+      institution,
+      lockedSlots,
+      sessions,
+      classById,
+      teacherById,
+      {
+        allowOffDayViolation: false,
+        allowReservedViolation: false,
+        allowTeacherBlockedViolation: false,
+        allowMaxPerDayViolation: false,
+        allowMaxContinuousViolation: false,
+        overrides: [],
+        restarts: 10,
+        seed,
+        deadline: Date.now() + Math.floor(maxMs * 0.6),
+      },
+    );
+
+    if (hardPass.unplaced.length > 0) {
+      const relaxations = findBestSingleConcessionRelaxations(
+        institution,
+        lockedSlots,
+        sessions,
+        classById,
+        teacherById,
+        hardPass.unplaced.length,
+        seed,
+        deadline,
+      );
+
+      const grouped = new Map<string, number>();
+      for (const u of hardPass.unplaced) {
+        const k = `${u.teacherName} | Class ${u.className} | ${u.subjectName}`;
+        grouped.set(k, (grouped.get(k) ?? 0) + 1);
+      }
+
+      const details: string[] = [];
+      Array.from(grouped.entries()).forEach(([k, cnt], i) => {
+        details.push(
+          `${i + 1}. [HARD BLOCK] ${k} (${cnt} period unplaced) - Off-days kept intact.`,
+        );
+      });
+
+      if (relaxations.length > 0) {
+        details.push('--- Best Single-Concession Fixes (Off-Days Unchanged) ---');
+        relaxations.forEach((r, idx) => {
+          details.push(`Fix ${idx + 1}: ${r.summary}`);
+        });
+      } else {
+        details.push(
+          'No single concession removal alone cleared all blocks (Off-days untouched). Try Soft Mode.',
+        );
+      }
+
+      const topFix = relaxations[0]?.summary ?? 'Switch to Soft Mode or reduce teacher load.';
+      return {
+        errorMessage: `Hard Mode failed (${hardPass.unplaced.length} unplaced). Best Fix: ${topFix}`,
+        details,
+      };
     }
 
-    const details = Array.from(grouped.entries()).map(([key, count], idx) => {
-      const [tName, cLabel, sName] = key.split(' | ');
-      const match = diagnostics.find(
-        (d) =>
-          (d.teacherName && d.teacherName === tName) ||
-          (d.className && cLabel.includes(d.className)),
-      );
-      if (match) {
-        return `${idx + 1}. ${tName} (${cLabel}, ${sName}) — ${count} പീരിയഡ് ബാക്കി: ${match.exactCause} → Fix: ${match.exactFix}`;
-      }
-      return `${idx + 1}. ${tName} (${cLabel}, ${sName}) — ${count} പീരിയഡ് ബാക്കി: Max/Day, Off-day, അല്ലെങ്കിൽ Class Reserve/Lock കാരണം ഒഴിവുള്ള സ്ലോട്ട് ഇല്ല → Fix: Soft Mode ഓൺ ചെയ്യുക അല്ലെങ്കിൽ ${tName}-ന്റെ Concessions പരിശോധിക്കുക.`;
-    });
+    return {
+      result: {
+        slots: hardPass.placed as unknown as TimetableSlot[],
+        unassignedCount: 0,
+        totalSlots: allKeys.length,
+        score: hardPass.placed.length,
+      } as unknown as SolveResult,
+    };
+  }
+
+  // 2. Soft / Flexible Mode: Place all lessons using penalties (off-day penalties still scored higher to avoid unless needed)
+  if (flexibleMode) {
+    const softPass = runPlacementPass(
+      institution,
+      lockedSlots,
+      sessions,
+      classById,
+      teacherById,
+      {
+        allowOffDayViolation: true,
+        allowReservedViolation: true,
+        allowTeacherBlockedViolation: true,
+        allowMaxPerDayViolation: true,
+        allowMaxContinuousViolation: true,
+        overrides: [],
+        restarts: 16,
+        seed,
+        deadline,
+      },
+    );
+
+    return {
+      result: {
+        slots: softPass.placed as unknown as TimetableSlot[],
+        unassignedCount: softPass.unplaced.length,
+        totalSlots: allKeys.length,
+        score: softPass.placed.length,
+        violations: softPass.violations.slice(0, 40),
+      } as unknown as SolveResult,
+    };
+  }
+
+  // 3. Normal Mode: Strict on concessions, reports best single-concession fix on error
+  const normalPass = runPlacementPass(
+    institution,
+    lockedSlots,
+    sessions,
+    classById,
+    teacherById,
+    {
+      allowOffDayViolation: false,
+      allowReservedViolation: false,
+      allowTeacherBlockedViolation: false,
+      allowMaxPerDayViolation: false,
+      allowMaxContinuousViolation: false,
+      overrides: [],
+      restarts: 10,
+      seed,
+      deadline: Date.now() + Math.floor(maxMs * 0.6),
+    },
+  );
+
+  if (normalPass.unplaced.length > 0) {
+    const relaxations = findBestSingleConcessionRelaxations(
+      institution,
+      lockedSlots,
+      sessions,
+      classById,
+      teacherById,
+      normalPass.unplaced.length,
+      seed,
+      deadline,
+    );
+
+    const details = Array.from(
+      normalPass.unplaced.reduce((acc, u) => {
+        const k = `${u.teacherName} | Class ${u.className} | ${u.subjectName}`;
+        acc.set(k, (acc.get(k) ?? 0) + 1);
+        return acc;
+      }, new Map<string, number>()),
+    ).map(([k, cnt], i) => `${i + 1}. ${k}: ${cnt} period(s) unplaced`);
+
+    if (relaxations.length > 0) {
+      details.push('--- Best Single-Concession Fixes (Off-Days Unchanged) ---');
+      relaxations.forEach((r, idx) => {
+        details.push(`Fix ${idx + 1}: ${r.summary}`);
+      });
+    }
 
     return {
       errorMessage:
-        diagnostics[0]?.exactCause ??
-        `${bestUnplaced.length} പീരിയഡുകൾ ചേർക്കാൻ കഴിഞ്ഞില്ല. Soft Mode ഉപയോഗിച്ച് ജനറേറ്റ് ചെയ്യാം.`,
+        relaxations[0]?.summary ??
+        `${normalPass.unplaced.length} periods could not be placed. Enable Soft Mode to generate anyway.`,
       details,
     };
   }
 
-  // SOFT MODE (flexibleMode): always return generated timetable (with soft violations note if any)
-  const solveResult = {
-    slots: bestPlaced as unknown as TimetableSlot[],
-    unassignedCount: bestUnplaced.length,
-    totalSlots: allKeys.length,
-    score: bestPlaced.length,
-    violations: bestViolations.slice(0, 30),
-  } as unknown as SolveResult;
-
-  return { result: solveResult };
+  return {
+    result: {
+      slots: normalPass.placed as unknown as TimetableSlot[],
+      unassignedCount: 0,
+      totalSlots: allKeys.length,
+      score: normalPass.placed.length,
+    } as unknown as SolveResult,
+  };
 }
 
 self.onmessage = (event: MessageEvent<WorkerIncomingMessage>) => {
@@ -692,7 +771,8 @@ self.onmessage = (event: MessageEvent<WorkerIncomingMessage>) => {
       typeof msg.options?.seed === 'number'
         ? msg.options.seed
         : Math.floor(Math.random() * 2 ** 31);
-    const maxMs = typeof msg.options?.maxMs === 'number' ? msg.options.maxMs : 6000;
+    const maxMs =
+      typeof msg.options?.maxMs === 'number' ? msg.options.maxMs : 7000;
 
     const outcome = solveTimetable(
       msg.institution,
