@@ -28,6 +28,16 @@ export interface SolveOptions {
   maxMs?: number;
 }
 
+export interface StartSolverPayload {
+  institution?: Institution;
+  lockedSlots?: TimetableSlot[];
+  strictMode?: boolean;
+  flexibleMode?: boolean;
+  seed?: number;
+  maxMs?: number;
+  options?: SolveOptions;
+}
+
 export function useTimetableSolver() {
   const workerRef = useRef<Worker | null>(null);
   const lastParamsRef = useRef<{
@@ -162,23 +172,59 @@ export function useTimetableSolver() {
     [],
   );
 
-  const start = useCallback(
-    (
-      institution?: Institution,
-      lockedSlots?: TimetableSlot[],
-      opts?: SolveOptions,
-    ) => {
-      const prev = lastParamsRef.current;
-      const targetInstitution = institution ?? prev?.institution;
+  function start(payload?: StartSolverPayload): void;
+  function start(
+    institution?: Institution,
+    lockedSlots?: TimetableSlot[],
+    opts?: SolveOptions,
+  ): void;
+  function start(
+    arg1?: Institution | StartSolverPayload,
+    lockedSlots?: TimetableSlot[],
+    opts?: SolveOptions,
+  ): void {
+    const prev = lastParamsRef.current;
+
+    if (arg1 && typeof arg1 === 'object' && 'institution' in arg1) {
+      const payload = arg1 as StartSolverPayload;
+      const targetInstitution = payload.institution ?? prev?.institution;
       if (!targetInstitution) return;
+      const mergedOpts: SolveOptions = {
+        ...(prev?.opts ?? {}),
+        ...(payload.options ?? {}),
+        strictMode:
+          payload.strictMode !== undefined
+            ? payload.strictMode
+            : (payload.options?.strictMode ?? prev?.opts?.strictMode),
+        flexibleMode:
+          payload.flexibleMode !== undefined
+            ? payload.flexibleMode
+            : (payload.options?.flexibleMode ?? prev?.opts?.flexibleMode),
+        seed:
+          payload.seed !== undefined
+            ? payload.seed
+            : (payload.options?.seed ?? prev?.opts?.seed),
+        maxMs:
+          payload.maxMs !== undefined
+            ? payload.maxMs
+            : (payload.options?.maxMs ?? prev?.opts?.maxMs),
+      };
       solve(
         targetInstitution,
-        lockedSlots ?? prev?.lockedSlots ?? [],
-        opts ?? prev?.opts,
+        payload.lockedSlots ?? prev?.lockedSlots ?? [],
+        mergedOpts,
       );
-    },
-    [solve],
-  );
+      return;
+    }
+
+    const targetInstitution = (arg1 as Institution | undefined) ?? prev?.institution;
+    if (!targetInstitution) return;
+    solve(
+      targetInstitution,
+      lockedSlots ?? prev?.lockedSlots ?? [],
+      opts ?? prev?.opts,
+    );
+  }
 
   return {
     solve,
