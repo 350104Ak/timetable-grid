@@ -33,18 +33,22 @@ interface ConcessionOverride {
   label: string;
 }
 
-interface RelaxationCandidate {
-  overrides: ConcessionOverride[];
-  unplacedCount: number;
-  summary: string;
-}
-
 interface TeacherConcessionData {
   maxContinuous: number;
   maxPerDay: number;
   minPerDay: number;
   offDays: Set<string>;
   unavailableSlots: Set<string>;
+}
+
+interface SessionUnit {
+  id: string;
+  classId: string;
+  className: string;
+  subjectId: string;
+  subjectName: string;
+  teacherId: string;
+  teacherName: string;
 }
 
 let cancelled = false;
@@ -136,7 +140,7 @@ function getTeacherConcessions(
         0,
     ) || 0;
 
-  // Off days are NEVER relaxed automatically (user requirement: blocked days cannot be changed)
+  // Off-days are NEVER altered automatically
   const offDays = new Set<string>(
     [
       ...((Array.isArray(anyTeacher.offDays) ? anyTeacher.offDays : []) as string[]),
@@ -203,16 +207,6 @@ function getClassReservedKeys(
     }
   }
   return reserved;
-}
-
-interface SessionUnit {
-  id: string;
-  classId: string;
-  className: string;
-  subjectId: string;
-  subjectName: string;
-  teacherId: string;
-  teacherName: string;
 }
 
 function buildSessions(institution: Institution): {
@@ -474,7 +468,7 @@ function runPlacementPass(
   };
 }
 
-function findBestSingleConcessionRelaxations(
+function buildExactConcessionPlan(
   institution: Institution,
   lockedSlots: TimetableSlot[],
   sessions: SessionUnit[],
@@ -483,46 +477,45 @@ function findBestSingleConcessionRelaxations(
   baselineUnplaced: number,
   seed: number,
   deadline: number,
-): RelaxationCandidate[] {
+): { errorCount: number; bestSummary: string; lines: string[] } {
   const teachers = institution.teachers ?? [];
-  const candidates: ConcessionOverride[] = [];
+  const pool: ConcessionOverride[] = [];
 
   for (const t of teachers) {
     const conc = getTeacherConcessions(t, institution);
     if (conc.maxPerDay > 0) {
-      candidates.push({
+      pool.push({
         teacherId: t.id,
         field: 'maxPerDay',
-        label: `${t.name} -> Remove Max/Day (${conc.maxPerDay})`,
+        label: `${t.name} -> Max/Day (${conc.maxPerDay}) നീക്കുക`,
       });
     }
     if (conc.minPerDay > 0) {
-      candidates.push({
+      pool.push({
         teacherId: t.id,
         field: 'minPerDay',
-        label: `${t.name} -> Remove Min/Day (${conc.minPerDay})`,
+        label: `${t.name} -> Min/Day (${conc.minPerDay}) നീക്കുക`,
       });
     }
     if (conc.maxContinuous > 0) {
-      candidates.push({
+      pool.push({
         teacherId: t.id,
         field: 'maxContinuous',
-        label: `${t.name} -> Remove Max Continuous (${conc.maxContinuous})`,
+        label: `${t.name} -> Max Continuous (${conc.maxContinuous}) നീക്കുക`,
       });
     }
     if (conc.unavailableSlots.size > 0) {
-      candidates.push({
+      pool.push({
         teacherId: t.id,
         field: 'unavailableSlots',
-        label: `${t.name} -> Clear Blocked Periods (${conc.unavailableSlots.size})`,
+        label: `${t.name} -> Blocked Periods (${conc.unavailableSlots.size}) നീക്കുക`,
       });
     }
   }
 
-  const results: RelaxationCandidate[] = [];
+  const evaluated: { combo: ConcessionOverride[]; unplaced: number }[] = [];
 
-  // Test single-teacher concession removals first (keeping offDays intact)
-  for (const cand of candidates) {
+  for (const item of pool) {
     if (Date.now() > deadline) break;
     const pass = runPlacementPass(
       institution,
@@ -536,23 +529,109 @@ function findBestSingleConcessionRelaxations(
         allowTeacherBlockedViolation: false,
         allowMaxPerDayViolation: false,
         allowMaxContinuousViolation: false,
-        overrides: [cand],
-        restarts: 3,
-        seed: seed + 17,
+        overrides: [item],
+        restarts: 2,
+        seed: seed + 11,
         deadline,
       },
     );
-    if (pass.unplaced.length < baselineUnplaced) {
-      results.push({
-        overrides: [cand],
-        unplacedCount: pass.unplaced.length,
-        summary: `${cand.label} => Remaining unplaced: ${pass.unplaced.length} (from ${baselineUnplaced})`,
-      });
+    evaluated.push({ combo: [item], unplaced: pass.unplaced.length });
+  }
+
+  const bestSingle = [...evaluated].sort((a, b) => a.unplaced - b.unplaced)[0];
+  if (!bestSingle || bestSingle.unplaced > 0) {
+    const topPool = pool.slice(0, 16);
+    for (let i = 0; i < topPool.length; i++) {
+      for (let j = i + 1; j < topPool.length; j++) {
+        if (Date.now() > deadline) break;
+        const combo = [topPool[i], topPool[j]];
+        const pass = runPlacementPass(
+          institution,
+          lockedSlots,
+          sessions,
+          classById,
+          teacherById,
+          {
+            allowOffDayViolation: false,
+            allowReservedViolation: false,
+            allowTeacherBlockedViolation: false,
+            allowMaxPerDayViolation: false,
+            allowMaxContinuousViolation: false,
+            overrides: combo,
+            restarts: 1,
+            seed: seed + 29,
+            deadline,
+          },
+        );
+        evaluated.push({ combo, unplaced: pass.unplaced.length });
+      }
     }
   }
 
-  results.sort((a, b) => a.unplacedCount - b.unplacedCount);
-  return results.slice(0, 5);
+  const bestTwo = [...evaluated].sort((a, b) => a.unplaced - b.unplaced)[0];
+  if (!bestTwo || bestTwo.unplaced > 0) {
+    const topPool = pool.slice(0, 10);
+    for (let i = 0; i < topPool.length; i++) {
+      for (let j = i + 1; j < topPool.length; j++) {
+        for (let k = j + 1; k < topPool.length; k++) {
+          if (Date.now() > deadline) break;
+          const combo = [topPool[i], topPool[j], topPool[k]];
+          const pass = runPlacementPass(
+            institution,
+            lockedSlots,
+            sessions,
+            classById,
+            teacherById,
+            {
+              allowOffDayViolation: false,
+              allowReservedViolation: false,
+              allowTeacherBlockedViolation: false,
+              allowMaxPerDayViolation: false,
+              allowMaxContinuousViolation: false,
+              overrides: combo,
+              restarts: 1,
+              seed: seed + 47,
+              deadline,
+            },
+          );
+          evaluated.push({ combo, unplaced: pass.unplaced.length });
+        }
+      }
+    }
+  }
+
+  evaluated.sort(
+    (a, b) => a.unplaced - b.unplaced || a.combo.length - b.combo.length,
+  );
+
+  const winners = evaluated.filter((e) => e.unplaced < baselineUnplaced).slice(0, 5);
+  const errorCount = baselineUnplaced;
+
+  if (winners.length === 0) {
+    return {
+      errorCount,
+      bestSummary: `ആകെ ${errorCount} എറർ (Off-days മാറ്റാതെ Concession നീക്കിയിട്ടും കുറയ്ക്കാൻ കഴിഞ്ഞില്ല).`,
+      lines: [
+        `ആകെ എറർ എണ്ണം: ${errorCount} unplaced period(s).`,
+        'Off-days മാറ്റാത്തതിനാൽ നിലവിലെ concessions നീക്കിയിട്ടും പൂർണ്ണ പരിഹാരം ലഭിച്ചില്ല.',
+      ],
+    };
+  }
+
+  const lines = winners.map((w, idx) => {
+    const removed = w.combo.map((c) => c.label).join(' + ');
+    const statusText =
+      w.unplaced === 0
+        ? '0 എറർ (പൂർണ്ണമായി പരിഹരിക്കാം)'
+        : `${w.unplaced} എറർ ആയി കുറയും`;
+    return `Option ${idx + 1} (${w.combo.length} concession നീക്കം): ${removed} => ${statusText}`;
+  });
+
+  return {
+    errorCount,
+    bestSummary: lines[0],
+    lines: [`ആകെ എറർ എണ്ണം: ${errorCount} unplaced period(s).`, ...lines],
+  };
 }
 
 function solveTimetable(
@@ -571,11 +650,14 @@ function solveTimetable(
     type: 'progress',
     placedSessions: 0,
     totalSessions: sessions.length,
-    phase: strictMode ? 'Hard Mode Check' : flexibleMode ? 'Soft Mode Solver' : 'Standard Solver',
+    phase: strictMode
+      ? 'Hard Mode Check'
+      : flexibleMode
+        ? 'Soft Mode Solver'
+        : 'Standard Solver',
     message: 'Analyzing constraints and placing sessions...',
   });
 
-  // 1. Strict / Hard Mode: NO concession violations allowed
   if (strictMode) {
     const hardPass = runPlacementPass(
       institution,
@@ -592,12 +674,12 @@ function solveTimetable(
         overrides: [],
         restarts: 10,
         seed,
-        deadline: Date.now() + Math.floor(maxMs * 0.6),
+        deadline: Date.now() + Math.floor(maxMs * 0.55),
       },
     );
 
     if (hardPass.unplaced.length > 0) {
-      const relaxations = findBestSingleConcessionRelaxations(
+      const plan = buildExactConcessionPlan(
         institution,
         lockedSlots,
         sessions,
@@ -607,35 +689,9 @@ function solveTimetable(
         seed,
         deadline,
       );
-
-      const grouped = new Map<string, number>();
-      for (const u of hardPass.unplaced) {
-        const k = `${u.teacherName} | Class ${u.className} | ${u.subjectName}`;
-        grouped.set(k, (grouped.get(k) ?? 0) + 1);
-      }
-
-      const details: string[] = [];
-      Array.from(grouped.entries()).forEach(([k, cnt], i) => {
-        details.push(
-          `${i + 1}. [HARD BLOCK] ${k} (${cnt} period unplaced) - Off-days kept intact.`,
-        );
-      });
-
-      if (relaxations.length > 0) {
-        details.push('--- Best Single-Concession Fixes (Off-Days Unchanged) ---');
-        relaxations.forEach((r, idx) => {
-          details.push(`Fix ${idx + 1}: ${r.summary}`);
-        });
-      } else {
-        details.push(
-          'No single concession removal alone cleared all blocks (Off-days untouched). Try Soft Mode.',
-        );
-      }
-
-      const topFix = relaxations[0]?.summary ?? 'Switch to Soft Mode or reduce teacher load.';
       return {
-        errorMessage: `Hard Mode failed (${hardPass.unplaced.length} unplaced). Best Fix: ${topFix}`,
-        details,
+        errorMessage: `Hard Mode (${plan.errorCount} എറർ): ${plan.bestSummary}`,
+        details: plan.lines,
       };
     }
 
@@ -649,7 +705,6 @@ function solveTimetable(
     };
   }
 
-  // 2. Soft / Flexible Mode: Place all lessons using penalties (off-day penalties still scored higher to avoid unless needed)
   if (flexibleMode) {
     const softPass = runPlacementPass(
       institution,
@@ -681,7 +736,6 @@ function solveTimetable(
     };
   }
 
-  // 3. Normal Mode: Strict on concessions, reports best single-concession fix on error
   const normalPass = runPlacementPass(
     institution,
     lockedSlots,
@@ -697,12 +751,12 @@ function solveTimetable(
       overrides: [],
       restarts: 10,
       seed,
-      deadline: Date.now() + Math.floor(maxMs * 0.6),
+      deadline: Date.now() + Math.floor(maxMs * 0.55),
     },
   );
 
   if (normalPass.unplaced.length > 0) {
-    const relaxations = findBestSingleConcessionRelaxations(
+    const plan = buildExactConcessionPlan(
       institution,
       lockedSlots,
       sessions,
@@ -712,27 +766,9 @@ function solveTimetable(
       seed,
       deadline,
     );
-
-    const details = Array.from(
-      normalPass.unplaced.reduce((acc, u) => {
-        const k = `${u.teacherName} | Class ${u.className} | ${u.subjectName}`;
-        acc.set(k, (acc.get(k) ?? 0) + 1);
-        return acc;
-      }, new Map<string, number>()),
-    ).map(([k, cnt], i) => `${i + 1}. ${k}: ${cnt} period(s) unplaced`);
-
-    if (relaxations.length > 0) {
-      details.push('--- Best Single-Concession Fixes (Off-Days Unchanged) ---');
-      relaxations.forEach((r, idx) => {
-        details.push(`Fix ${idx + 1}: ${r.summary}`);
-      });
-    }
-
     return {
-      errorMessage:
-        relaxations[0]?.summary ??
-        `${normalPass.unplaced.length} periods could not be placed. Enable Soft Mode to generate anyway.`,
-      details,
+      errorMessage: `ആകെ ${plan.errorCount} എറർ: ${plan.bestSummary}`,
+      details: plan.lines,
     };
   }
 
