@@ -4442,7 +4442,7 @@ export default function App(): React.ReactElement {
                 <div>
                   <strong>Exact Cause:</strong>
                 </div>
-                <div style={{ margin: '4px 0 10px 0' }}>{solverSolutions.length > 0 ? (<ul style={{ margin: '4px 0 0 18px', padding: 0 }}>{solverSolutions.map((item, i) => (<li key={i}>{item}</li>))}</ul>) : validationError}</div>
+                <div style={{ margin: '4px 0 10px 0' }}>{(solverSolutions.length > 0 || Boolean(solver.error)) ? (<ul style={{ margin: '4px 0 0 18px', padding: 0 }}>{solverSolutions.map((item, i) => (<li key={i}>{item}</li>))}</ul>) : validationError}</div>
                 <div>
                   <strong>Exact Solution:</strong>
                 </div>
