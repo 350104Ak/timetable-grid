@@ -1,4 +1,5 @@
 import React from 'react';
+import { formatTimeRange12h } from '../periods/periodClassRules';
 import type { Institution, PeriodDefinition, TimetableSlot } from '../types/timetable';
 
 type WorkingDay = Institution['config']['workingDays'][number];
@@ -48,7 +49,7 @@ export default function TimetableResultSection({
                     <td>
                       <strong>{period.label}</strong>
                       <div style={{ fontSize: 11, color: '#64748b' }}>
-                        {period.startTime}-{period.endTime}
+                        {formatTimeRange12h(period.startTime, period.endTime)}
                       </div>
                     </td>
                     {institution.config.workingDays.map((day) => {

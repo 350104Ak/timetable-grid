@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { formatTimeRange12h } from '../periods/periodClassRules';
 import type {
   ClassGroup,
   Institution,
@@ -1189,8 +1190,7 @@ export default function ActionsSection({
                 <option value="">Select period to edit</option>
                 {draft.config.periods.map((p, idx) => (
                   <option key={`${idx}_${p.label}`} value={String(idx)}>
-                    {p.label} ({p.kind === 'break' ? 'Break' : 'Teaching'} · {p.startTime} -{' '}
-                    {p.endTime})
+                    {p.label} ({p.kind === 'break' ? 'Break' : 'Teaching'} · {formatTimeRange12h(p.startTime, p.endTime)})
                   </option>
                 ))}
               </select>
@@ -1391,8 +1391,7 @@ export default function ActionsSection({
               <option value="">Select period to remove</option>
               {draft.config.periods.map((p, idx) => (
                 <option key={`${idx}_${p.label}`} value={String(idx)}>
-                  {p.label} ({p.kind === 'break' ? 'Break' : 'Teaching'} · {p.startTime} -{' '}
-                  {p.endTime})
+                  {p.label} ({p.kind === 'break' ? 'Break' : 'Teaching'} · {formatTimeRange12h(p.startTime, p.endTime)})
                 </option>
               ))}
             </select>

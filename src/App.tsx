@@ -1,5 +1,6 @@
 import { ActionTeacherAssignmentPanel, type TeacherPeriodAssignment } from './components/ActionTeacherAssignmentPanel';
 import PeriodClassSelect from './periods/PeriodClassSelect';
+import { formatTime12h, formatTimeRange12h } from './periods/periodClassRules';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
 import { DEFAULT_CONSTRAINTS } from './types/timetable';
@@ -1807,7 +1808,7 @@ function TeacherPatternPanel(props: {
     if (idx.length === 0) return '';
     const a = draft.config.periods[idx[0]];
     const b = draft.config.periods[idx[idx.length - 1]];
-    return `${idx.length} periods: ${a.label} (${a.startTime}) → ${b.label} (${b.startTime})`;
+    return `${idx.length} periods: ${a.label} (${formatTime12h(a.startTime)}) → ${b.label} (${formatTime12h(b.startTime)})`;
   };
 
   const modeSelect = (value: DayPatternMode, onChange: (m: DayPatternMode) => void, withKeep: boolean): React.ReactElement => (
@@ -1845,7 +1846,7 @@ function TeacherPatternPanel(props: {
     const className = (id: string) => draft.classes.find((c) => c.id === id)?.name ?? id;
     const periodName = (idx: number) => {
       const p = draft.config.periods[idx];
-      return p ? `${p.label} (${p.startTime} - ${p.endTime})` : `P${idx + 1}`;
+      return p ? `${p.label} (${formatTimeRange12h(p.startTime, p.endTime)})` : `P${idx + 1}`;
     };
 
     const formatRes = (r: PeriodReservation) => {
@@ -2127,7 +2128,7 @@ function ReservePanel(props: {
           <option value="">Select period</option>
           {teachingPeriods.map(({ p, idx }) => (
             <option key={idx} value={String(idx)}>
-              {p.label} ({p.startTime} - {p.endTime})
+              {p.label} ({formatTimeRange12h(p.startTime, p.endTime)})
             </option>
           ))}
         </select>
@@ -3182,7 +3183,7 @@ export default function App(): React.ReactElement {
       id: String(idx),
       label: p.kind === 'break' ? 'Break' : p.label,
       timeRange:
-        p.startTime && p.endTime ? `${p.startTime} - ${p.endTime}` : undefined,
+        p.startTime && p.endTime ? formatTimeRange12h(p.startTime, p.endTime) : undefined,
       isBreak: p.kind === 'break',
     }));
 
@@ -6234,7 +6235,7 @@ export default function App(): React.ReactElement {
                     <option value="">Select period to edit</option>
                     {draft.config.periods.map((p, idx) => (
                       <option key={`${idx}_${p.label}`} value={String(idx)}>
-                        {p.label} ({p.kind === 'break' ? 'Break' : 'Teaching'} · {p.startTime} - {p.endTime})
+                        {p.label} ({p.kind === 'break' ? 'Break' : 'Teaching'} · {formatTimeRange12h(p.startTime, p.endTime)})
                       </option>
                     ))}
                   </select>
@@ -6490,7 +6491,7 @@ export default function App(): React.ReactElement {
                   <option value="">Select period to remove</option>
                   {draft.config.periods.map((p, idx) => (
                     <option key={`${idx}_${p.label}`} value={String(idx)}>
-                      {p.label} ({p.kind === 'break' ? 'Break' : 'Teaching'} · {p.startTime} - {p.endTime})
+                      {p.label} ({p.kind === 'break' ? 'Break' : 'Teaching'} · {formatTimeRange12h(p.startTime, p.endTime)})
                     </option>
                   ))}
                 </select>
@@ -6722,7 +6723,7 @@ export default function App(): React.ReactElement {
                           <option value="">Select period</option>
                           {draft.config.periods.map((p, pIdx) => (
                             <option key={`${pIdx}_${p.label}`} value={String(pIdx)}>
-                              {p.label} ({p.startTime} - {p.endTime})
+                              {p.label} ({formatTimeRange12h(p.startTime, p.endTime)})
                             </option>
                           ))}
                         </select>
@@ -6951,7 +6952,7 @@ export default function App(): React.ReactElement {
                   <option value="">Select period</option>
                   {draft.config.periods.map((p, idx) => (
                     <option key={`${idx}_${p.label}`} value={String(idx)}>
-                      {p.label} ({p.startTime} - {p.endTime})
+                      {p.label} ({formatTimeRange12h(p.startTime, p.endTime)})
                     </option>
                   ))}
                 </select>
@@ -7172,7 +7173,7 @@ export default function App(): React.ReactElement {
                         <td>
                           <strong>{period.label}</strong>
                           <div style={{ fontSize: 11, color: '#64748b' }}>
-                            {period.startTime} - {period.endTime}
+                            {formatTimeRange12h(period.startTime, period.endTime)}
                           </div>
                         </td>
                         {institution.config.workingDays.map((day) => {

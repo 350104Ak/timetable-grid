@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { formatTimeRange12h } from '../periods/periodClassRules';
 import type { Institution, Teacher } from '../types/timetable';
 
 type WorkingDay = Institution['config']['workingDays'][number];
@@ -269,7 +270,7 @@ export default function ConcessionsSection({
                     <option value="">Select period</option>
                     {draft.config.periods.map((per, idx) => (
                       <option key={`${idx}_${per.label}`} value={String(idx)}>
-                        {per.label} ({per.startTime} - {per.endTime})
+                        {per.label} ({formatTimeRange12h(per.startTime, per.endTime)})
                       </option>
                     ))}
                   </select>

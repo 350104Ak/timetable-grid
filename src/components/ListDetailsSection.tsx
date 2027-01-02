@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { formatTimeRange12h } from '../periods/periodClassRules';
 import type { Institution, PeriodDefinition } from '../types/timetable';
 
 type WorkingDay = Institution['config']['workingDays'][number];
@@ -211,7 +212,7 @@ export default function ListDetailsSection({
                       )}
                     </div>
                     <span style={{ fontSize: 13, color: '#334155' }}>
-                      {p.startTime} - {p.endTime}
+                      {formatTimeRange12h(p.startTime, p.endTime)}
                     </span>
                   </div>
                   {disabledDays.length > 0 && (

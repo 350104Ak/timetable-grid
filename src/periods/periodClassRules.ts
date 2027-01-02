@@ -23,6 +23,24 @@ export function parseTimeToMinutes(timeStr: string | undefined): number | null {
   return hours * 60 + minutes;
 }
 
+export function formatTime12h(timeStr: string | undefined): string {
+  if (!timeStr) return '';
+  const mins = parseTimeToMinutes(timeStr);
+  if (mins === null) return timeStr.trim();
+  const h24 = Math.floor(mins / 60);
+  const m = mins % 60;
+  const suffix = h24 >= 12 ? 'PM' : 'AM';
+  const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
+  return `${h12}:${String(m).padStart(2, '0')} ${suffix}`;
+}
+
+export function formatTimeRange12h(start?: string, end?: string): string {
+  const s = formatTime12h(start);
+  const e = formatTime12h(end);
+  if (s && e) return `${s} - ${e}`;
+  return s || e;
+}
+
 export function sortPeriodsByTime(periods: PeriodDefinition[]): PeriodDefinition[] {
   const sorted = [...periods].sort((a, b) => {
     const aMin = parseTimeToMinutes(a.startTime);

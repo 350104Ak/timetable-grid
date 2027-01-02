@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { formatTimeRange12h } from '../periods/periodClassRules';
 import type { Institution, LessonAllocation } from '../types/timetable';
 
 type WorkingDay = Institution['config']['workingDays'][number];
@@ -257,8 +258,7 @@ export default function BlockingSection({
           <option value="">Select period</option>
           {draft.config.periods.map((per, idx) => (
             <option key={`${idx}_${per.label}`} value={String(idx)}>
-              {per.label} ({per.kind === 'break' ? 'Break' : 'Teaching'} · {per.startTime} -{' '}
-              {per.endTime})
+              {per.label} ({per.kind === 'break' ? 'Break' : 'Teaching'} · {formatTimeRange12h(per.startTime, per.endTime)})
             </option>
           ))}
         </select>

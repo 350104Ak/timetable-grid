@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { formatTimeRange12h } from '../../periods/periodClassRules';
 import type { Institution, TimetableSlot } from '../../types/timetable';
 
 interface TimetableExportViewerProps {
@@ -77,12 +78,12 @@ export function TimetableExportViewer({ institution, slots }: TimetableExportVie
   );
 
   const periodRangeMap = useMemo(
-    () => new Map(institution.config.periods.map((p) => [p.index, `${p.startTime} - ${p.endTime}`])),
+    () => new Map(institution.config.periods.map((p) => [p.index, formatTimeRange12h(p.startTime, p.endTime)])),
     [institution.config.periods]
   );
 
   const periodLabelMap = useMemo(
-    () => new Map(institution.config.periods.map((p) => [p.index, `${p.label} (${p.startTime}-${p.endTime})`])),
+    () => new Map(institution.config.periods.map((p) => [p.index, `${p.label} (${formatTimeRange12h(p.startTime, p.endTime)})`])),
     [institution.config.periods]
   );
 
@@ -348,7 +349,7 @@ export function TimetableExportViewer({ institution, slots }: TimetableExportVie
                   (p, idx) => `
                 <th class="period-col">
                   <div class="p-num">${idx + 1}</div>
-                  <div class="p-time">${escapeHtml(periodRangeMap.get(p.index) ?? `${p.startTime} - ${p.endTime}`)}</div>
+                  <div class="p-time">${escapeHtml(periodRangeMap.get(p.index) ?? formatTimeRange12h(p.startTime, p.endTime))}</div>
                 </th>`
                 )
                 .join('')}
@@ -744,7 +745,7 @@ export function TimetableExportViewer({ institution, slots }: TimetableExportVie
                   >
                     <div className="text-base font-bold leading-tight">{idx + 1}</div>
                     <div className="mt-0.5 text-[10px] font-normal whitespace-nowrap text-slate-600">
-                      {periodRangeMap.get(p.index) ?? `${p.startTime} - ${p.endTime}`}
+                      {periodRangeMap.get(p.index) ?? formatTimeRange12h(p.startTime, p.endTime)}
                     </div>
                   </th>
                 ))}

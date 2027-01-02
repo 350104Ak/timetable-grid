@@ -1,4 +1,5 @@
 import React from 'react';
+import { formatTimeRange12h } from '../../periods/periodClassRules';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { DragEvent } from 'react';
 import type { Institution, TimetableSlot } from '../../types/timetable';
@@ -384,7 +385,7 @@ export function MasterTimetableGrid({ institution, solver }: MasterTimetableGrid
               <th className="border border-slate-200 bg-slate-50 p-1 text-left align-top font-medium">
                 {p.label}
                 <span className="block text-[10px] font-normal text-slate-500">
-                  {p.startTime}–{p.endTime}
+                  {formatTimeRange12h(p.startTime, p.endTime)}
                 </span>
               </th>
               {workingDays.map((_, day) => {
@@ -426,7 +427,7 @@ export function MasterTimetableGrid({ institution, solver }: MasterTimetableGrid
                 className={`border border-slate-200 bg-slate-50 text-[10px] font-medium ${
                   p.kind === 'break' ? 'w-3 min-w-[0.75rem]' : 'min-w-[5rem] p-1'
                 }`}
-                title={`${p.label} ${p.startTime}–${p.endTime}`}
+                title={`${p.label} ${formatTimeRange12h(p.startTime, p.endTime)}`}
               >
                 {p.kind === 'break' ? '' : p.label}
               </th>
