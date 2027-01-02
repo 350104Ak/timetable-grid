@@ -1,5 +1,6 @@
 import { useCallback, useRef, useState } from 'react';
 import type { Institution, PlacementHint, SolveResult, TimetableSlot } from '../types/timetable';
+import { solveTimetable } from '../workers/timetableEngine';
 
 export interface SolverProgress {
   placedSessions: number;
@@ -38,8 +39,23 @@ export interface StartSolverPayload {
   options?: SolveOptions;
 }
 
+function formatWorkerError(ev: ErrorEvent): string {
+  const parts: string[] = [];
+  if (ev.message) parts.push(ev.message);
+  if (ev.error instanceof Error && ev.error.message && ev.error.message !== ev.message) {
+    parts.push(ev.error.message);
+  }
+  if (ev.filename) {
+    const loc = ev.lineno ? `${ev.filename}:${ev.lineno}${ev.colno ? `:${ev.colno}` : ''}` : ev.filename;
+    parts.push(loc);
+  }
+  return parts.join(' — ');
+}
+
 export function useTimetableSolver() {
   const workerRef = useRef<Worker | null>(null);
+  const runIdRef = useRef<number>(0);
+  const stopRequestedRef = useRef<boolean>(false);
   const hintRef = useRef<PlacementHint[]>([]);
   const lastInstitutionKeyRef = useRef<string>('');
   const lastParamsRef = useRef<{
@@ -55,16 +71,20 @@ export function useTimetableSolver() {
   const [result, setResult] = useState<SolveResult | null>(null);
 
   const stop = useCallback(() => {
+    stopRequestedRef.current = true;
     setStatus('stopping');
     workerRef.current?.postMessage({ type: 'stop' });
   }, []);
 
   const stopAndKeepBest = useCallback(() => {
+    stopRequestedRef.current = true;
     setStatus('stopping');
     workerRef.current?.postMessage({ type: 'stop' });
   }, []);
 
   const cancel = useCallback(() => {
+    runIdRef.current += 1;
+    stopRequestedRef.current = true;
     workerRef.current?.postMessage({ type: 'cancel' });
     workerRef.current?.terminate();
     workerRef.current = null;
@@ -73,6 +93,8 @@ export function useTimetableSolver() {
   }, []);
 
   const reset = useCallback(() => {
+    runIdRef.current += 1;
+    stopRequestedRef.current = true;
     if (workerRef.current) {
       workerRef.current.terminate();
       workerRef.current = null;
@@ -85,6 +107,73 @@ export function useTimetableSolver() {
     setError(null);
     setResult(null);
   }, []);
+
+  const runOnMainThread = useCallback(
+    async (
+      runId: number,
+      institution: Institution,
+      lockedSlots: TimetableSlot[],
+      strictMode: boolean,
+      flexibleMode: boolean,
+      seed: number,
+      maxMs: number,
+      reasonNote?: string,
+    ) => {
+      if (runId !== runIdRef.current) return;
+      setProgress({
+        placedSessions: 0,
+        totalSessions: 0,
+        phase: 'Solving',
+        message: reasonNote
+          ? 'Worker unavailable — solving directly in browser...'
+          : 'Solving directly in browser...',
+      });
+      try {
+        const res = await solveTimetable(
+          {
+            institution,
+            lockedSlots: lockedSlots ?? [],
+            hint: hintRef.current,
+            flexibleMode: !strictMode && flexibleMode,
+            seed,
+            maxMs,
+          },
+          {
+            tick: () => new Promise((resolve) => setTimeout(resolve, 0)),
+            shouldStop: () => stopRequestedRef.current || runId !== runIdRef.current,
+            onProgress: (placedSessions, totalSessions, phase) => {
+              if (runId !== runIdRef.current) return;
+              setProgress({
+                placedSessions,
+                totalSessions,
+                phase,
+                message: phase,
+              });
+            },
+          },
+        );
+        if (runId !== runIdRef.current) return;
+        setResult(res);
+        hintRef.current = res.report?.hint ?? [];
+        setIsSolving(false);
+        setStatus('done');
+      } catch (err) {
+        if (runId !== runIdRef.current) return;
+        const msg =
+          err instanceof Error
+            ? err.message || 'Solver failed while generating the timetable.'
+            : String(err || 'Solver failed while generating the timetable.');
+        const details = [
+          msg,
+          ...(reasonNote ? [`Worker fallback trigger: ${reasonNote}`] : []),
+        ];
+        setError({ message: msg, details });
+        setIsSolving(false);
+        setStatus('error');
+      }
+    },
+    [],
+  );
 
   const solve = useCallback(
     (
@@ -99,6 +188,9 @@ export function useTimetableSolver() {
       }
       lastParamsRef.current = { institution, lockedSlots, opts };
 
+      const runId = ++runIdRef.current;
+      stopRequestedRef.current = false;
+
       if (workerRef.current) {
         workerRef.current.terminate();
         workerRef.current = null;
@@ -106,6 +198,8 @@ export function useTimetableSolver() {
 
       const strictMode = Boolean(opts?.strictMode);
       const flexibleMode = strictMode ? false : Boolean(opts?.flexibleMode);
+      const seed = opts?.seed ?? Math.floor(Math.random() * 2 ** 31);
+      const maxMs = opts?.maxMs ?? 20000;
 
       setError(null);
       setResult(null);
@@ -118,13 +212,32 @@ export function useTimetableSolver() {
         message: 'Starting solver worker...',
       });
 
-      const worker = new Worker(
-        new URL('../workers/solver.worker.ts', import.meta.url),
-        { type: 'module' },
-      );
+      let worker: Worker;
+      try {
+        worker = new Worker(
+          new URL('../workers/solver.worker.ts', import.meta.url),
+          { type: 'module' },
+        );
+      } catch (err) {
+        const reason = err instanceof Error ? err.message : String(err);
+        void runOnMainThread(
+          runId,
+          institution,
+          lockedSlots,
+          strictMode,
+          flexibleMode,
+          seed,
+          maxMs,
+          reason,
+        );
+        return;
+      }
+
       workerRef.current = worker;
+      let settled = false;
 
       worker.onmessage = (event: MessageEvent) => {
+        if (runId !== runIdRef.current) return;
         const data = event.data;
         if (!data) return;
 
@@ -136,51 +249,77 @@ export function useTimetableSolver() {
             message: String(data.message ?? ''),
           });
         } else if (data.type === 'done') {
+          settled = true;
           setResult(data.result as SolveResult);
           hintRef.current = (data.result as SolveResult).report?.hint ?? [];
           setIsSolving(false);
           setStatus('done');
           worker.terminate();
-          workerRef.current = null;
+          if (workerRef.current === worker) workerRef.current = null;
         } else if (data.type === 'error') {
+          settled = true;
+          const msg = String(data.message ?? 'Solver failed');
           setError({
-            message: String(data.message ?? 'Solver failed'),
+            message: msg,
             details: Array.isArray(data.details)
               ? data.details.map(String)
-              : [String(data.message ?? 'Solver failed')],
+              : [msg],
           });
           setIsSolving(false);
           setStatus('error');
           worker.terminate();
-          workerRef.current = null;
+          if (workerRef.current === worker) workerRef.current = null;
         }
       };
 
       worker.onerror = (ev) => {
-        setError({
-          message: ev.message || 'Worker runtime error',
-          details: [ev.message || 'Worker runtime error'],
-        });
-        setIsSolving(false);
-        setStatus('error');
+        if (runId !== runIdRef.current || settled) return;
+        ev.preventDefault?.();
+        const reason = formatWorkerError(ev) || 'Worker failed to load or execute';
         worker.terminate();
-        workerRef.current = null;
+        if (workerRef.current === worker) workerRef.current = null;
+        // Fall back to main-thread async execution so the user always gets the
+        // best timetable and exact teacher/constraint diagnostics instead of a
+        // blank "Worker runtime error".
+        void runOnMainThread(
+          runId,
+          institution,
+          lockedSlots,
+          strictMode,
+          flexibleMode,
+          seed,
+          maxMs,
+          reason,
+        );
       };
 
-      worker.postMessage({
-        type: 'start',
-        institution,
-        lockedSlots,
-        hint: hintRef.current,
-        strictMode,
-        flexibleMode,
-        options: {
-          seed: opts?.seed,
-          maxMs: opts?.maxMs ?? 20000,
-        },
-      });
+      try {
+        worker.postMessage({
+          type: 'start',
+          institution,
+          lockedSlots,
+          hint: hintRef.current,
+          strictMode,
+          flexibleMode,
+          options: { seed, maxMs },
+        });
+      } catch (err) {
+        const reason = err instanceof Error ? err.message : String(err);
+        worker.terminate();
+        if (workerRef.current === worker) workerRef.current = null;
+        void runOnMainThread(
+          runId,
+          institution,
+          lockedSlots,
+          strictMode,
+          flexibleMode,
+          seed,
+          maxMs,
+          reason,
+        );
+      }
     },
-    [],
+    [runOnMainThread],
   );
 
   function start(payload?: StartSolverPayload): void;

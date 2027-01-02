@@ -3170,6 +3170,7 @@ export default function App(): React.ReactElement {
       label: p.kind === 'break' ? 'Break' : p.label,
       timeRange:
         p.startTime && p.endTime ? `${p.startTime} - ${p.endTime}` : undefined,
+      isBreak: p.kind === 'break',
     }));
 
     const classes: ExportClassTimetable[] = institution.classes.map((cls) => {

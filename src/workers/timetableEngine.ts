@@ -126,13 +126,13 @@ function buildModel(inst: Institution): Model {
   const teaches = new Set<number>();
   inst.allocations.forEach((a, alloc) => {
     const classes = new Set<number>();
-    for (const id of a.target.classIds) if (classIdx.has(id)) classes.add(classIdx.get(id)!);
-    for (const id of a.target.subBatchIds) {
+    for (const id of a.target?.classIds ?? []) if (classIdx.has(id)) classes.add(classIdx.get(id)!);
+    for (const id of a.target?.subBatchIds ?? []) {
       const c = classIdx.get(batchClass.get(id) ?? '');
       if (c !== undefined) classes.add(c);
     }
     if (classes.size === 0) return;
-    const teachers = a.teacherIds.map((id) => teacherIdx.get(id)).filter((i): i is number => i !== undefined);
+    const teachers = (a.teacherIds ?? []).map((id) => teacherIdx.get(id)).filter((i): i is number => i !== undefined);
     teachers.forEach((t) => teaches.add(t));
     const block = Math.max(1, a.blockSize || 1);
     for (let left = a.periodsPerWeek, index = 0; left > 0; index++) {
@@ -823,7 +823,8 @@ export async function solveTimetable(input: EngineInput, hooks: EngineHooks = {}
   }
 
   const teacher = (t: number): string => inst.teachers[t]?.name ?? '?';
-  const cellName = (c: number): string => `${days[Math.floor(c / m.P)]} ${inst.config.periods[c % m.P].label}`;
+  const cellName = (c: number): string =>
+    `${days[Math.floor(c / m.P)] ?? '?'} ${inst.config.periods[c % m.P]?.label ?? '?'}`;
   const lesson = (alloc: number): { cls: string; subject: string; teachers: string } => {
     const a = inst.allocations[alloc];
     const s = m.sessions.find((x) => x.alloc === alloc)!;
