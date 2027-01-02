@@ -260,7 +260,7 @@ export const ExcelPreviewModal: React.FC<PreviewModalProps> = ({ payload, onClos
                       background: '#ffffff',
                     }}
                   >
-                    <thead>
+                    <tbody>
                       <tr>
                         <th
                           style={{
@@ -299,8 +299,6 @@ export const ExcelPreviewModal: React.FC<PreviewModalProps> = ({ payload, onClos
                           )
                         )}
                       </tr>
-                    </thead>
-                    <tbody>
                       {payload.classes.map((cls) => (
                         <tr key={cls.classId}>
                           <td
@@ -392,7 +390,7 @@ export const ExcelPreviewModal: React.FC<PreviewModalProps> = ({ payload, onClos
                         background: '#ffffff',
                       }}
                     >
-                      <thead>
+                      <tbody>
                         <tr>
                           <th
                             style={{
@@ -443,8 +441,6 @@ export const ExcelPreviewModal: React.FC<PreviewModalProps> = ({ payload, onClos
                             Total
                           </th>
                         </tr>
-                      </thead>
-                      <tbody>
                         {payload.days.map((day) => {
                           let dayCount = 0;
                           const cells = payload.periods.map((per) => {
@@ -561,7 +557,7 @@ export const ExcelPreviewModal: React.FC<PreviewModalProps> = ({ payload, onClos
                   background: '#ffffff',
                 }}
               >
-                <thead>
+                <tbody>
                   <tr>
                     <th
                       style={{
@@ -600,8 +596,6 @@ export const ExcelPreviewModal: React.FC<PreviewModalProps> = ({ payload, onClos
                       )
                     )}
                   </tr>
-                </thead>
-                <tbody>
                   {payload.days.map((day) => (
                     <tr key={day}>
                       <td

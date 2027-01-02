@@ -594,7 +594,7 @@ export function buildTimetablePdfHtml(
         </th>`;
       })
       .join('');
-    return `<tr><th class="corner-cell">${escapeHtml(cornerLabel)}</th>${ths}</tr>`;
+    return `<tr class="header-row"><th class="corner-cell">${escapeHtml(cornerLabel)}</th>${ths}</tr>`;
   };
 
   // 1. CLASS-WISE PAGES (matching TIME_TABLE_CLASS model PDF)
@@ -624,8 +624,10 @@ export function buildTimetablePdfHtml(
           <h1 class="sheet-title">${escapeHtml((cls.className || 'Class').toUpperCase())}</h1>
           <div class="above-meta">Class teacher : ${escapeHtml(cls.classTeacher || '—')}</div>
           <table class="tt-table">
-            <thead>${buildPeriodHeader('', payload.days.length)}</thead>
-            <tbody>${rows}</tbody>
+            <tbody>
+              ${buildPeriodHeader('', payload.days.length)}
+              ${rows}
+            </tbody>
           </table>
           <div class="sheet-footer">
             <span>Timetable generated: ${genDate}</span>
@@ -663,8 +665,10 @@ export function buildTimetablePdfHtml(
           <h1 class="sheet-title">${escapeHtml(day.toUpperCase())}</h1>
           <div class="above-meta">&nbsp;</div>
           <table class="tt-table tt-table-day">
-            <thead>${buildPeriodHeader('Cls', payload.classes.length)}</thead>
-            <tbody>${rows}</tbody>
+            <tbody>
+              ${buildPeriodHeader('Cls', payload.classes.length)}
+              ${rows}
+            </tbody>
           </table>
           <div class="sheet-footer">
             <span>Timetable generated: ${genDate}</span>
@@ -718,8 +722,10 @@ export function buildTimetablePdfHtml(
           <h1 class="sheet-title">Teacher ${escapeHtml(teacherName.toUpperCase())}</h1>
           <div class="above-meta">&nbsp;</div>
           <table class="tt-table">
-            <thead>${buildPeriodHeader('', payload.days.length)}</thead>
-            <tbody>${rows}</tbody>
+            <tbody>
+              ${buildPeriodHeader('', payload.days.length)}
+              ${rows}
+            </tbody>
           </table>
           <div class="sheet-footer">
             <span>Timetable generated: ${genDate}</span>
@@ -805,7 +811,7 @@ export function buildTimetablePdfHtml(
       .tt-table-day .corner-cell {
         width: 48px;
       }
-      .tt-table thead th {
+      .tt-table tr.header-row th {
         height: 46px;
         padding: 4px 2px;
       }
@@ -847,10 +853,10 @@ export function buildTimetablePdfHtml(
         width: 48px;
         padding: 2px;
       }
-      .tt-table tbody tr {
+      .tt-table tbody tr:not(.header-row) {
         height: 76px;
       }
-      .tt-table-day tbody tr {
+      .tt-table-day tbody tr:not(.header-row) {
         height: 52px;
       }
       .class-cell {
