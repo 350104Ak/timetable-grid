@@ -30,12 +30,37 @@ export interface ExportTimetablePayload {
   classes: ExportClassTimetable[];
 }
 
+// 28 perceptually distinct, print-friendly colors ordered so consecutive
+// teachers never share a similar hue. All pair crisply with #0F172A dark text.
 const PALETTE_ARGB = [
-  'FFFECDD3', 'FFFED7AA', 'FFBAE6FD', 'FFE0E7FF', 'FFDBEAFE',
-  'FFF3E8FF', 'FFCCFBF1', 'FFFCE7F3', 'FFFFE4E6', 'FFFEF9C3',
-  'FFDCFCE7', 'FFFEF3C7', 'FFEDE9FE', 'FFFFEDD5', 'FFE2E8F0',
-  'FFFAE8FF', 'FFCFFAFE', 'FFECFCCB', 'FFD1FAE5', 'FFE9D5FF',
-  'FFFDE68A', 'FFBFDBFE', 'FFBBF7D0', 'FFFBCFE8',
+  'FFF9A8A8', // Soft Coral
+  'FF93C5FD', // Sky Blue
+  'FF86EFAC', // Fresh Mint
+  'FFFCD34D', // Warm Gold
+  'FFC4B5FD', // Lavender
+  'FFFDBA74', // Peach / Apricot
+  'FF67E8F9', // Crisp Aqua
+  'FFF9A8D4', // Rose Pink
+  'FFBEF264', // Fresh Lime
+  'FFA5B4FC', // Periwinkle
+  'FFE6D5A8', // Warm Sand
+  'FF5EEAD4', // Seafoam Teal
+  'FFF5B09C', // Salmon / Terracotta
+  'FF7DD3FC', // Clear Ice Blue
+  'FFD8B4FE', // Orchid
+  'FFFDE68A', // Butter Yellow
+  'FFA7D7C5', // Eucalyptus
+  'FFD8BFD8', // Dusty Mauve
+  'FFB0C4DE', // Steel Blue
+  'FFF7C5CC', // Blush
+  'FFC5E1A5', // Pistachio
+  'FF9AB8E8', // Cornflower
+  'FFE9C48A', // Warm Ochre
+  'FF80CBC4', // Muted Teal
+  'FFE6B0D6', // Lilac Pink
+  'FFCBD59E', // Olive Sage
+  'FFBCC2E0', // Slate Lavender
+  'FFCFD8DC', // Cool Pebble
 ];
 
 function hslToArgb(h: number, s: number, l: number): string {
@@ -72,8 +97,11 @@ export function createTeacherColorMap(payload: ExportTimetablePayload): Record<s
     if (idx < PALETTE_ARGB.length) {
       map[name] = PALETTE_ARGB[idx];
     } else {
-      const hue = Math.round((idx * 137.508) % 360);
-      map[name] = hslToArgb(hue, 72, 88);
+      const overflow = idx - PALETTE_ARGB.length;
+      const hue = Math.round(((overflow + 1) * 137.508) % 360);
+      const sat = overflow % 2 === 0 ? 64 : 52;
+      const light = overflow % 2 === 0 ? 75 : 83;
+      map[name] = hslToArgb(hue, sat, light);
     }
   });
   return map;
@@ -99,11 +127,11 @@ function sanitizeSheetName(raw: string): string {
   return raw.replace(/[\\/?*[\]:]/g, ' ').trim().slice(0, 31) || 'Sheet';
 }
 
-function isBreakPeriod(p: ExportPeriod): boolean {
+export function isBreakPeriod(p: ExportPeriod): boolean {
   return Boolean(p.isBreak) || /^break\b/i.test(p.label.trim());
 }
 
-function formatBreakLabel(p: ExportPeriod): string {
+export function formatBreakLabel(p: ExportPeriod): string {
   const title = (p.label.trim() || 'Break').toUpperCase();
   return p.timeRange ? `${title}  (${p.timeRange})` : title;
 }
@@ -515,96 +543,423 @@ export async function downloadColorCodedTimetableExcel(
   URL.revokeObjectURL(url);
 }
 
-export function exportTimetableToPdfView(payload: ExportTimetablePayload): void {
-  const win = window.open('', '_blank', 'width=1200,height=800');
-  if (!win) return;
+export type PdfSectionFilter = 'all' | 'class' | 'day' | 'staff';
 
-  const teacherColors = createTeacherColorMap(payload);
-  const toCssHex = (argb: string) => `#${argb.slice(2)}`;
-  const genDate = payload.generatedDate || new Date().toLocaleDateString();
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
 
-  const periodThs = payload.periods
-    .map((p) => {
-      if (isBreakPeriod(p)) {
-        return `<th class="break-strip" rowspan="${payload.days.length + 1}"><span>${formatBreakLabel(p)}</span></th>`;
+function shortDayLabel(day: string): string {
+  const clean = day.trim();
+  if (clean.length <= 2) return clean;
+  return clean.slice(0, 2).replace(/^(.)(.*)$/, (_, a: string, b: string) => a.toUpperCase() + b.toLowerCase());
+}
+
+function collectTeacherNames(payload: ExportTimetablePayload): string[] {
+  const names = new Set<string>();
+  for (const cls of payload.classes) {
+    for (const day of payload.days) {
+      for (const per of payload.periods) {
+        if (isBreakPeriod(per)) continue;
+        const slot = cls.grid?.[day]?.[per.id];
+        if (slot?.teacher?.trim()) names.add(slot.teacher.trim());
       }
-      return `<th>${p.label}${p.timeRange ? `<div class="sub-time">${p.timeRange}</div>` : ''}</th>`;
-    })
-    .join('');
+    }
+  }
+  return Array.from(names).sort((a, b) => a.localeCompare(b));
+}
 
-  const classSectionsHtml = payload.classes
+export function buildTimetablePdfHtml(
+  payload: ExportTimetablePayload,
+  sectionFilter: PdfSectionFilter = 'all'
+): string {
+  const genDate = escapeHtml(payload.generatedDate || new Date().toLocaleDateString());
+  const rightFooter = escapeHtml(payload.institutionTitle || 'Timetable Generator');
+
+  const buildPeriodHeader = (cornerLabel: string, rowCount: number) => {
+    const ths = payload.periods
+      .map((p) => {
+        if (isBreakPeriod(p)) {
+          return `<th class="break-strip" rowspan="${rowCount + 1}"><span>${escapeHtml(formatBreakLabel(p))}</span></th>`;
+        }
+        const label = p.label.replace(/^P(?=\d+$)/i, '');
+        return `<th>
+          <div class="per-num">${escapeHtml(label)}</div>
+          ${p.timeRange ? `<div class="per-time">${escapeHtml(p.timeRange)}</div>` : ''}
+        </th>`;
+      })
+      .join('');
+    return `<tr><th class="corner-cell">${escapeHtml(cornerLabel)}</th>${ths}</tr>`;
+  };
+
+  // 1. CLASS-WISE PAGES (matching TIME_TABLE_CLASS model PDF)
+  const classPagesHtml = payload.classes
     .map((cls) => {
-      const bodyRows = payload.days
+      const rows = payload.days
         .map((day) => {
           const tds = payload.periods
             .map((per) => {
               if (isBreakPeriod(per)) return '';
               const slot = cls.grid?.[day]?.[per.id];
               if (!slot || (!slot.subject && !slot.teacher)) {
-                return `<td class="empty">—</td>`;
+                return `<td class="cell-blank"></td>`;
               }
-              const tName = slot.teacher?.trim() || '';
-              const bg = tName && teacherColors[tName] ? toCssHex(teacherColors[tName]) : '#ffffff';
-              return `<td style="background:${bg}">
-                <div class="subj">${slot.subject || ''}</div>
-                <div class="tchr">${tName}</div>
+              return `<td class="class-cell">
+                <div class="cell-subj">${escapeHtml(slot.subject || '')}</div>
+                <div class="cell-tchr">${escapeHtml(slot.teacher?.trim() || '')}</div>
               </td>`;
             })
             .join('');
-          return `<tr><td class="day-cell">${day}</td>${tds}</tr>`;
+          return `<tr><td class="day-cell">${escapeHtml(shortDayLabel(day))}</td>${tds}</tr>`;
         })
         .join('');
 
       return `
         <section class="page-block">
-          <div class="doc-header">
-            <div>
-              <h2>${cls.className}</h2>
-              <div class="meta">Class Teacher: <strong>${cls.classTeacher || '—'}</strong> · Academic Year: <strong>${cls.academicYear || payload.academicYear || '—'}</strong></div>
-            </div>
-            <div class="meta">Generated: ${genDate}</div>
-          </div>
-          <table>
-            <thead>
-              <tr><th>Day</th>${periodThs}</tr>
-            </thead>
-            <tbody>${bodyRows}</tbody>
+          <h1 class="sheet-title">${escapeHtml((cls.className || 'Class').toUpperCase())}</h1>
+          <div class="above-meta">Class teacher : ${escapeHtml(cls.classTeacher || '—')}</div>
+          <table class="tt-table">
+            <thead>${buildPeriodHeader('', payload.days.length)}</thead>
+            <tbody>${rows}</tbody>
           </table>
+          <div class="sheet-footer">
+            <span>Timetable generated: ${genDate}</span>
+            <span>${rightFooter}</span>
+          </div>
         </section>
       `;
     })
     .join('');
 
-  win.document.write(`
-    <!DOCTYPE html>
-    <html>
-      <head>
-        <title>${payload.institutionTitle || 'Timetable'}</title>
-        <style>
-          @page { size: A4 landscape; margin: 12mm; }
-          body { font-family: "Segoe UI", Arial, sans-serif; color: #0f172a; margin: 0; }
-          .page-block { page-break-after: always; }
-          .page-block:last-child { page-break-after: auto; }
-          .doc-header { display: flex; justify-content: space-between; align-items: flex-end; border-bottom: 2px solid #0f172a; padding-bottom: 8px; margin-bottom: 12px; }
-          h2 { margin: 0; font-size: 18px; }
-          .meta { font-size: 11px; color: #475569; margin-top: 3px; }
-          table { width: 100%; border-collapse: collapse; table-layout: fixed; }
-          th, td { border: 1px solid #cbd5e1; padding: 6px 4px; text-align: center; vertical-align: middle; }
-          th { background: #0f172a; color: #fff; font-size: 10px; }
-          th.break-strip { width: 24px; background: #ffffff; color: #334155; padding: 4px 2px; font-size: 8.5px; font-weight: 700; letter-spacing: 0.04em; border-left: 1px solid #94a3b8; border-right: 1px solid #94a3b8; }
-          th.break-strip span { display: inline-block; writing-mode: vertical-rl; white-space: nowrap; }
-          .sub-time { font-size: 8px; font-weight: 400; color: #e2e8f0; margin-top: 2px; }
-          .day-cell { background: #f1f5f9; font-weight: 700; font-size: 11px; width: 52px; }
-          .subj { font-weight: 700; font-size: 10px; }
-          .tchr { font-size: 8px; color: #334155; margin-top: 2px; }
-          .empty { color: #94a3b8; font-size: 10px; }
-        </style>
-      </head>
-      <body>
-        ${classSectionsHtml}
-        <script>window.onload = function () { window.print(); };</script>
-      </body>
-    </html>
-  `);
+  // 2. DAY-WISE PAGES (one crisp page per working day)
+  const dayPagesHtml = payload.days
+    .map((day) => {
+      const rows = payload.classes
+        .map((cls) => {
+          const tds = payload.periods
+            .map((per) => {
+              if (isBreakPeriod(per)) return '';
+              const slot = cls.grid?.[day]?.[per.id];
+              if (!slot || (!slot.subject && !slot.teacher)) {
+                return `<td class="cell-blank"></td>`;
+              }
+              return `<td class="class-cell">
+                <div class="cell-subj cell-subj-compact">${escapeHtml(slot.subject || '')}</div>
+                <div class="cell-tchr">${escapeHtml(slot.teacher?.trim() || '')}</div>
+              </td>`;
+            })
+            .join('');
+          return `<tr><td class="cls-cell">${escapeHtml(cls.className)}</td>${tds}</tr>`;
+        })
+        .join('');
+
+      return `
+        <section class="page-block">
+          <h1 class="sheet-title">${escapeHtml(day.toUpperCase())}</h1>
+          <div class="above-meta">&nbsp;</div>
+          <table class="tt-table tt-table-day">
+            <thead>${buildPeriodHeader('Cls', payload.classes.length)}</thead>
+            <tbody>${rows}</tbody>
+          </table>
+          <div class="sheet-footer">
+            <span>Timetable generated: ${genDate}</span>
+            <span>${rightFooter}</span>
+          </div>
+        </section>
+      `;
+    })
+    .join('');
+
+  // 3. STAFF-WISE PAGES (matching TIME_TABLE_STAFF model PDF)
+  const staffPagesHtml = collectTeacherNames(payload)
+    .map((teacherName) => {
+      const rows = payload.days
+        .map((day) => {
+          const tds = payload.periods
+            .map((per) => {
+              if (isBreakPeriod(per)) return '';
+              const matches: Array<{ cls: string; subj: string }> = [];
+              for (const cls of payload.classes) {
+                const slot = cls.grid?.[day]?.[per.id];
+                if (slot && slot.teacher?.trim() === teacherName) {
+                  matches.push({ cls: cls.className, subj: slot.subject || '' });
+                }
+              }
+              if (matches.length === 0) {
+                return `<td class="cell-blank"></td>`;
+              }
+              if (matches.length === 1) {
+                return `<td class="staff-cell">
+                  <div class="staff-subj">${escapeHtml(matches[0].subj)}</div>
+                  <div class="staff-cls">${escapeHtml(matches[0].cls)}</div>
+                </td>`;
+              }
+              return `<td class="staff-cell staff-multi">
+                ${matches
+                  .map(
+                    (m) =>
+                      `<div class="staff-pair"><span class="staff-subj-inline">${escapeHtml(m.subj)}</span> <strong>${escapeHtml(m.cls)}</strong></div>`
+                  )
+                  .join('')}
+              </td>`;
+            })
+            .join('');
+          return `<tr><td class="day-cell">${escapeHtml(shortDayLabel(day))}</td>${tds}</tr>`;
+        })
+        .join('');
+
+      return `
+        <section class="page-block">
+          <h1 class="sheet-title">Teacher ${escapeHtml(teacherName.toUpperCase())}</h1>
+          <div class="above-meta">&nbsp;</div>
+          <table class="tt-table">
+            <thead>${buildPeriodHeader('', payload.days.length)}</thead>
+            <tbody>${rows}</tbody>
+          </table>
+          <div class="sheet-footer">
+            <span>Timetable generated: ${genDate}</span>
+            <span>${rightFooter}</span>
+          </div>
+        </section>
+      `;
+    })
+    .join('');
+
+  const bodyHtml =
+    sectionFilter === 'class'
+      ? classPagesHtml
+      : sectionFilter === 'day'
+        ? dayPagesHtml
+        : sectionFilter === 'staff'
+          ? staffPagesHtml
+          : `${classPagesHtml}${dayPagesHtml}${staffPagesHtml}`;
+
+  return `<!DOCTYPE html>
+<html>
+  <head>
+    <meta charset="UTF-8" />
+    <title>${escapeHtml(payload.institutionTitle || 'Timetable')}</title>
+    <style>
+      @page { size: A4 landscape; margin: 10mm 10mm 9mm 10mm; }
+      * { box-sizing: border-box; }
+      body {
+        font-family: Arial, "Segoe UI", Helvetica, sans-serif;
+        color: #000000;
+        background: #ffffff;
+        margin: 0;
+        padding: 0;
+      }
+      .page-block {
+        page-break-after: always;
+        break-after: page;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+        min-height: 186mm;
+        padding: 4mm 0 0 0;
+      }
+      .page-block:last-child {
+        page-break-after: auto;
+        break-after: auto;
+      }
+      .sheet-title {
+        margin: 0 0 4px 0;
+        font-size: 26px;
+        font-weight: 500;
+        letter-spacing: 0.03em;
+        text-align: center;
+        color: #000000;
+      }
+      .above-meta {
+        font-size: 11px;
+        text-align: right;
+        margin: 0 0 3px 0;
+        color: #000000;
+        min-height: 15px;
+      }
+      .tt-table {
+        width: 100%;
+        flex: 1 1 auto;
+        border-collapse: collapse;
+        table-layout: fixed;
+        border: 2px solid #000000;
+      }
+      .tt-table th,
+      .tt-table td {
+        border: 1px solid #000000;
+        padding: 0;
+        text-align: center;
+        vertical-align: middle;
+        background: #ffffff;
+      }
+      .corner-cell {
+        width: 58px;
+        font-size: 12px;
+        font-weight: 700;
+      }
+      .tt-table-day .corner-cell {
+        width: 48px;
+      }
+      .tt-table thead th {
+        height: 46px;
+        padding: 4px 2px;
+      }
+      .per-num {
+        font-size: 16px;
+        font-weight: 500;
+        line-height: 1.15;
+      }
+      .per-time {
+        font-size: 8.5px;
+        font-weight: 400;
+        margin-top: 2px;
+        color: #111111;
+      }
+      th.break-strip {
+        width: 22px;
+        background: #ffffff;
+        color: #111111;
+        padding: 4px 1px;
+        font-size: 8px;
+        font-weight: 700;
+        letter-spacing: 0.04em;
+        border-left: 1px solid #000000;
+        border-right: 1px solid #000000;
+      }
+      th.break-strip span {
+        display: inline-block;
+        writing-mode: vertical-rl;
+        white-space: nowrap;
+      }
+      .day-cell {
+        font-size: 24px;
+        font-weight: 400;
+        width: 58px;
+      }
+      .cls-cell {
+        font-size: 13px;
+        font-weight: 700;
+        width: 48px;
+        padding: 2px;
+      }
+      .tt-table tbody tr {
+        height: 76px;
+      }
+      .tt-table-day tbody tr {
+        height: 52px;
+      }
+      .class-cell {
+        position: relative;
+        vertical-align: middle;
+        padding: 4px 4px 16px 4px !important;
+      }
+      .cell-subj {
+        font-size: 17px;
+        font-weight: 500;
+        line-height: 1.1;
+        word-break: break-word;
+      }
+      .cell-subj-compact {
+        font-size: 12.5px;
+        font-weight: 600;
+      }
+      .cell-tchr {
+        position: absolute;
+        right: 4px;
+        bottom: 3px;
+        left: 4px;
+        text-align: right;
+        font-size: 7.5px;
+        line-height: 1.1;
+        color: #111111;
+        word-break: break-word;
+      }
+      .staff-cell {
+        position: relative;
+        vertical-align: middle;
+        padding: 15px 4px 4px 4px !important;
+      }
+      .staff-subj {
+        position: absolute;
+        top: 3px;
+        left: 4px;
+        right: 4px;
+        text-align: left;
+        font-size: 8px;
+        line-height: 1.1;
+        color: #111111;
+      }
+      .staff-cls {
+        font-size: 16px;
+        font-weight: 500;
+        line-height: 1.1;
+        word-break: break-word;
+      }
+      .staff-multi {
+        padding: 3px !important;
+      }
+      .staff-pair {
+        font-size: 9px;
+        line-height: 1.25;
+      }
+      .staff-subj-inline {
+        font-size: 8px;
+        color: #333333;
+      }
+      .cell-blank {
+        background: #ffffff;
+      }
+      .sheet-footer {
+        display: flex;
+        justify-content: space-between;
+        font-size: 9.5px;
+        color: #000000;
+        margin-top: 4px;
+      }
+      @media screen {
+        body {
+          background: #e2e8f0;
+          padding: 16px;
+        }
+        .page-block {
+          background: #ffffff;
+          max-width: 277mm;
+          margin: 0 auto 20px auto;
+          padding: 10mm 10mm 8mm 10mm;
+          box-shadow: 0 4px 16px rgba(15, 23, 42, 0.14);
+        }
+      }
+      @media print {
+        body {
+          background: #ffffff;
+          padding: 0;
+        }
+        .page-block {
+          box-shadow: none;
+          margin: 0;
+          padding: 0;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    ${bodyHtml}
+  </body>
+</html>`;
+}
+
+export function exportTimetableToPdfView(payload: ExportTimetablePayload): void {
+  const win = window.open('', '_blank', 'width=1200,height=800');
+  if (!win) return;
+  win.document.open();
+  win.document.write(buildTimetablePdfHtml(payload, 'all'));
   win.document.close();
+  win.onload = () => {
+    win.print();
+  };
 }

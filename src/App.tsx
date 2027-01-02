@@ -23,6 +23,7 @@ import {
   type ExportSlot,
   type ExportTimetablePayload,
 } from './professionalTimetableExport';
+import { ExcelPreviewModal, PdfPreviewModal } from './components/TimetablePreviewModal';
 
 type WorkingDay = Institution['config']['workingDays'][number];
 type BlockSizeValue = LessonAllocation['blockSize'];
@@ -2600,6 +2601,9 @@ export default function App(): React.ReactElement {
   const [solverCauses, setSolverCauses] = useState<string[]>([]);
   const [viewClassId, setViewClassId] = useState<string>('');
   const [confirmResetOpen, setConfirmResetOpen] = useState<boolean>(false);
+  const [previewPayload, setPreviewPayload] = useState<ExportTimetablePayload | null>(null);
+  const [previewMode, setPreviewMode] = useState<'pdf' | 'excel' | null>(null);
+  const uploadInputRef = useRef<HTMLInputElement | null>(null);
 
   const [savePulse, setSavePulse] = useState<boolean>(false);
   const [savedToastVisible, setSavedToastVisible] = useState<boolean>(false);
@@ -3101,20 +3105,29 @@ export default function App(): React.ReactElement {
       triggerShake('Unsaved Changes (Actions / Advanced): Please click Save before generating the timetable.');
       return;
     }
+    if (
+      target.classes.length === 0 &&
+      target.teachers.length === 0 &&
+      target.subjects.length === 0 &&
+      target.config.periods.length === 0
+    ) {
+      triggerShake('Add details');
+      return;
+    }
     if (target.config.periods.length === 0 || teachingPeriodsCount === 0) {
-      triggerShake('Configuration Error (Actions -> Periods): Add at least one teaching period and click Save.');
+      triggerShake('Add details — please add at least one teaching period and click Save.');
       return;
     }
     if (target.classes.length === 0) {
-      triggerShake('Validation Error (Actions -> Classes): Add at least one class and click Save.');
+      triggerShake('Add details — please add at least one class and click Save.');
       return;
     }
     if (target.teachers.length === 0) {
-      triggerShake('Validation Error (Actions -> Teachers): Add at least one teacher and click Save.');
+      triggerShake('Add details — please add at least one teacher and click Save.');
       return;
     }
     if (target.subjects.length === 0) {
-      triggerShake('Validation Error (Actions -> Subjects): Add at least one subject and click Save.');
+      triggerShake('Add details — please add at least one subject and click Save.');
       return;
     }
 
@@ -3239,6 +3252,217 @@ export default function App(): React.ReactElement {
     const payload = buildExportPayloadFromSolver();
     if (!payload) return;
     exportTimetableToPdfView(payload);
+  };
+
+  const handleViewPdf = (): void => {
+    const payload = buildExportPayloadFromSolver();
+    if (!payload) return;
+    setPreviewPayload(payload);
+    setPreviewMode('pdf');
+  };
+
+  const handleViewExcel = (): void => {
+    const payload = buildExportPayloadFromSolver();
+    if (!payload) return;
+    setPreviewPayload(payload);
+    setPreviewMode('excel');
+  };
+
+  const handleUploadCombinedFile = async (
+    e: React.ChangeEvent<HTMLInputElement>,
+  ): Promise<void> => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    try {
+      const rows = parseSpreadsheetRows(await file.arrayBuffer());
+      if (!rows.length) {
+        triggerShake('No rows found in the uploaded file.');
+        return;
+      }
+
+      const pick = (row: Record<string, string>, keys: string[]): string => {
+        for (const k of keys) {
+          const val = row[k];
+          if (typeof val === 'string' && val.trim()) return val.trim();
+        }
+        return '';
+      };
+
+      const nextClasses = [...draft.classes];
+      const nextTeachers = [...draft.teachers];
+      const nextSubjects = [...draft.subjects];
+      const nextAllocations = [...draft.allocations];
+
+      const classByName = new Map(nextClasses.map((c) => [c.name.trim().toLowerCase(), c]));
+      const teacherByName = new Map(nextTeachers.map((t) => [t.name.trim().toLowerCase(), t]));
+      const subjectByName = new Map(nextSubjects.map((s) => [s.name.trim().toLowerCase(), s]));
+
+      const now = Date.now();
+      let addedClasses = 0;
+      let addedTeachers = 0;
+      let addedSubjects = 0;
+      let addedAllocations = 0;
+
+      rows.forEach((row, idx) => {
+        const teacherName = pick(row, [
+          'teacher',
+          'teacher name',
+          'teachername',
+          'staff',
+          'staff name',
+          'faculty',
+        ]);
+        const subjectName = pick(row, [
+          'subject',
+          'subject name',
+          'subjectname',
+          'paper',
+          'course',
+        ]);
+        const className = pick(row, [
+          'class',
+          'class name',
+          'classname',
+          'cls',
+          'std',
+          'grade',
+          'section',
+        ]);
+        const rawPeriods = pick(row, [
+          'periods',
+          'period',
+          'periods per week',
+          'periodsperweek',
+          'weekly periods',
+          'ppw',
+          'count',
+          'hours',
+        ]);
+        const rawBlock = pick(row, ['block', 'block size', 'blocksize', 'duration']);
+        const rawCode = pick(row, ['code', 'subject code', 'subjectcode']);
+
+        if (!teacherName && !subjectName && !className) return;
+
+        let cls = className ? classByName.get(className.toLowerCase()) : undefined;
+        if (className && !cls) {
+          const newCls: ClassGroup = {
+            id: `cls_up_${now}_${idx}`,
+            name: className,
+            level: 1,
+            studentCount: 30,
+          };
+          cls = newCls;
+          nextClasses.push(newCls);
+          classByName.set(className.toLowerCase(), newCls);
+          addedClasses += 1;
+        }
+
+        let subj = subjectName ? subjectByName.get(subjectName.toLowerCase()) : undefined;
+        if (subjectName && !subj) {
+          const newSubj: Subject = {
+            id: `sub_up_${now}_${idx}`,
+            name: subjectName,
+            code: (rawCode || subjectName.slice(0, 4)).trim().toUpperCase(),
+            color: '#dbeafe',
+            category: 'theory',
+            requiredRoomType: 'classroom',
+            preferredWindow: 'any',
+          };
+          subj = newSubj;
+          nextSubjects.push(newSubj);
+          subjectByName.set(subjectName.toLowerCase(), newSubj);
+          addedSubjects += 1;
+        }
+
+        let tch = teacherName ? teacherByName.get(teacherName.toLowerCase()) : undefined;
+        if (teacherName && !tch) {
+          tch = {
+            id: `tch_up_${now}_${idx}`,
+            name: teacherName,
+            code: teacherName.slice(0, 3).toUpperCase(),
+            subjectIds: [],
+            maxPeriodsPerDay: 6,
+            maxPeriodsPerWeek: 30,
+            maxConsecutivePeriods: DEFAULT_MAX_CONSECUTIVE,
+            availability: makeAvailability(
+              draft.config.workingDays.length,
+              draft.config.periods.length,
+              true,
+            ),
+          };
+          nextTeachers.push(tch);
+          teacherByName.set(teacherName.toLowerCase(), tch);
+          addedTeachers += 1;
+        }
+
+        if (tch && subj && !tch.subjectIds.includes(subj.id)) {
+          tch.subjectIds = [...tch.subjectIds, subj.id];
+        }
+
+        const periodsNum = Number.parseInt(rawPeriods, 10);
+        const blockParsed = Number.parseInt(rawBlock, 10);
+        const blockSize: BlockSizeValue =
+          blockParsed === 2 ? 2 : blockParsed === 3 ? 3 : 1;
+
+        if (cls && subj && Number.isFinite(periodsNum) && periodsNum > 0) {
+          const teacherIds = tch ? [tch.id] : [];
+          const existing = nextAllocations.find(
+            (a) =>
+              a.subjectId === subj!.id &&
+              a.target.classIds.length === 1 &&
+              a.target.classIds[0] === cls!.id &&
+              a.teacherIds.join(',') === teacherIds.join(','),
+          );
+          if (existing) {
+            existing.periodsPerWeek = periodsNum;
+            existing.blockSize = blockSize;
+          } else {
+            nextAllocations.push({
+              id: `alloc_up_${now}_${idx}`,
+              subjectId: subj.id,
+              teacherIds,
+              target: { classIds: [cls.id], subBatchIds: [] },
+              periodsPerWeek: periodsNum,
+              blockSize,
+            });
+            addedAllocations += 1;
+          }
+        }
+      });
+
+      if (addedClasses === 0 && addedTeachers === 0 && addedSubjects === 0 && addedAllocations === 0) {
+        triggerShake(
+          'No valid Teacher / Subject / Period / Class columns found in the uploaded file.',
+        );
+        return;
+      }
+
+      const updated = normalizeInstitution({
+        ...draft,
+        classes: nextClasses,
+        teachers: nextTeachers,
+        subjects: nextSubjects,
+        allocations: nextAllocations,
+      });
+      setDraft(updated);
+      setInstitution(updated);
+      setHasDraftChanges(false);
+      setValidationError('');
+      setSolverCauses([]);
+      setSolverSolutions([]);
+      setStatusMessage(
+        `Uploaded successfully: ${addedClasses} classes, ${addedTeachers} teachers, ${addedSubjects} subjects, ${addedAllocations} assignments added.` +
+          (updated.config.periods.length === 0
+            ? ' Add periods in Actions → Periods before clicking Generate.'
+            : ''),
+      );
+      triggerSavedAnimation();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      triggerShake(`Upload failed: ${msg}`);
+    }
   };
 
   const handleSaveDraft = (): void => {
@@ -4199,6 +4423,22 @@ export default function App(): React.ReactElement {
                   <button type="button" onClick={handleGenerate} className="btn-generate">
                     Generate
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => uploadInputRef.current?.click()}
+                    className="btn-tab"
+                    title="Upload Excel/CSV with Teacher, Subject, Periods, and Class columns"
+                  >
+                    Upload
+                  </button>
+                  <input
+                    ref={uploadInputRef}
+                    type="file"
+                    accept=".xlsx,.xls,.csv"
+                    onChange={handleUploadCombinedFile}
+                    style={{ display: 'none' }}
+                    aria-label="Upload Teacher Subject Period Class file"
+                  />
                   <label
                     style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, color: '#475569' }}
                     title="If some lessons still cannot be placed, Max / Day may go 1 over and Minimum / Day 1 under, only where needed, and every such place is listed."
@@ -4228,20 +4468,6 @@ export default function App(): React.ReactElement {
                   </label>
                 </>
               )}
-              <button
-                type="button"
-                onClick={handleExportColorExcel}
-                className="btn-tab"
-              >
-                Export Excel
-              </button>
-              <button
-                type="button"
-                onClick={handleExportColorPdf}
-                className="btn-tab"
-              >
-                Export PDF
-              </button>
               <button
                 type="button"
                 onClick={() => setConfirmResetOpen(true)}
@@ -6830,7 +7056,34 @@ export default function App(): React.ReactElement {
               No timetable generated yet. Click Generate above to build the schedule.
             </div>
           ) : (
-            <div style={{ overflowX: 'auto' }}>
+            <>
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 10,
+                  marginBottom: 12,
+                  flexWrap: 'wrap',
+                }}
+              >
+                <button
+                  type="button"
+                  onClick={handleViewPdf}
+                  className="btn-generate"
+                  style={{ background: '#1e3a8a' }}
+                >
+                  View PDF
+                </button>
+                <button
+                  type="button"
+                  onClick={handleViewExcel}
+                  className="btn-generate"
+                  style={{ background: '#0f766e' }}
+                >
+                  View Excel
+                </button>
+              </div>
+              <div style={{ overflowX: 'auto' }}>
               <table className="grid-preview-table">
                 <thead>
                   <tr>
@@ -6919,8 +7172,22 @@ export default function App(): React.ReactElement {
                 </tbody>
               </table>
             </div>
+            </>
           )}
         </section>
+
+        {previewMode === 'pdf' && previewPayload && (
+          <PdfPreviewModal
+            payload={previewPayload}
+            onClose={() => setPreviewMode(null)}
+          />
+        )}
+        {previewMode === 'excel' && previewPayload && (
+          <ExcelPreviewModal
+            payload={previewPayload}
+            onClose={() => setPreviewMode(null)}
+          />
+        )}
       </main>
     </div>
   );
