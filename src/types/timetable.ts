@@ -330,6 +330,27 @@ export interface SolveStats {
   softPhaseMs: number;
 }
 
+/** Plain-language account of what is still wrong and what would fix it. */
+export interface SolveReport {
+  errorCount: number;
+  errors: string[];
+  /** Making all of these changes removes every error. */
+  solutions: string[];
+  /** Places where flexible mode went slightly past a teacher rule. */
+  loosened: string[];
+  /**
+   * The error-free timetable behind `solutions`. Passed back on the next Generate, so making
+   * the suggested changes is certain to work.
+   */
+  hint: PlacementHint[];
+}
+
+export interface PlacementHint {
+  allocationId: ID;
+  day: number;
+  startPeriod: number;
+}
+
 export interface SolveResult {
   /** `complete` = every session placed with zero hard violations. */
   status: 'complete' | 'partial';
@@ -341,6 +362,7 @@ export interface SolveResult {
   stats: SolveStats;
   warnings: string[];
   elapsedMs: number;
+  report?: SolveReport;
 }
 
 export interface SolveRequest {

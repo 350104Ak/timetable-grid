@@ -591,114 +591,6 @@ function buildSolverInstitution(inst: Institution): {
   return { institution: clone, notes };
 }
 
-function validateStrictModeConstraints(inst: Institution): {
-  valid: boolean;
-  reasons: string[];
-  solutions: string[];
-} {
-  const reasons: string[] = [];
-  const solutions: string[] = [];
-  const days = inst.config.workingDays;
-  const periods = inst.config.periods;
-  const isOpen = makeCellOpenChecker(inst);
-
-  for (const teacher of inst.teachers) {
-    const assignedLessons = inst.allocations.filter((a) => a.teacherIds.includes(teacher.id));
-    const totalWeeklyPeriods = assignedLessons.reduce((sum, a) => sum + a.periodsPerWeek, 0);
-    if (totalWeeklyPeriods === 0) continue;
-
-    const maxPerDay = teacher.maxPeriodsPerDay > 0 ? teacher.maxPeriodsPerDay : Infinity;
-    const maxConsec =
-      teacher.maxConsecutivePeriods > 0 ? teacher.maxConsecutivePeriods : Infinity;
-    const minPerDay = getTeacherMinPerDay(teacher);
-
-    if (minPerDay > 0 && Number.isFinite(maxPerDay) && minPerDay > maxPerDay) {
-      reasons.push(
-        `Teacher "${teacher.name}" (${teacher.code}) has Minimum / Day (${minPerDay}) greater than Max / Day (${maxPerDay}).`,
-      );
-      solutions.push(
-        `Set "${teacher.name}" Minimum / Day ≤ Max / Day (or choose No Limit) in Advanced → Concessions.`,
-      );
-    }
-
-    let activeDaysWithSlots = 0;
-    let totalOpenSlotsAcrossWeek = 0;
-    let maxPossibleConsecutiveSlotsWeek = 0;
-
-    days.forEach((day, dIdx) => {
-      const openFlags: boolean[] = periods.map((p, pIdx) => {
-        if (p.kind === 'break') return false;
-        const pKey = getPeriodKey(p, pIdx);
-        const classOpen =
-          inst.classes.length === 0 || inst.classes.some((c) => isOpen(pKey, c.id, day));
-        const teacherAvail = teacher.availability?.[dIdx]?.[pIdx] !== false;
-        return classOpen && teacherAvail;
-      });
-
-      const dayOpenCount = openFlags.filter(Boolean).length;
-      if (dayOpenCount > 0) {
-        activeDaysWithSlots += 1;
-        totalOpenSlotsAcrossWeek += Math.min(dayOpenCount, maxPerDay);
-      }
-
-      if (Number.isFinite(maxConsec) && maxConsec >= 1) {
-        let run = 0;
-        let dayAllowedFromRuns = 0;
-        for (const flag of [...openFlags, false]) {
-          if (flag) {
-            run += 1;
-          } else if (run > 0) {
-            const blocks = Math.floor(run / (maxConsec + 1));
-            const rem = run % (maxConsec + 1);
-            dayAllowedFromRuns += blocks * maxConsec + Math.min(rem, maxConsec);
-            run = 0;
-          }
-        }
-        maxPossibleConsecutiveSlotsWeek += Math.min(dayAllowedFromRuns, maxPerDay);
-      } else {
-        maxPossibleConsecutiveSlotsWeek +=
-          dayOpenCount > 0 ? Math.min(dayOpenCount, maxPerDay) : 0;
-      }
-    });
-
-    if (minPerDay > 0) {
-      const requiredMinSlots = activeDaysWithSlots * minPerDay;
-      if (totalWeeklyPeriods < requiredMinSlots) {
-        reasons.push(
-          `Teacher "${teacher.name}" has Minimum / Day = ${minPerDay} across ${activeDaysWithSlots} active day(s) (requires at least ${requiredMinSlots} periods/week), but only has ${totalWeeklyPeriods} assigned period(s)/week.`,
-        );
-        solutions.push(
-          `Assign at least ${requiredMinSlots} periods/week to "${teacher.name}", lower Minimum / Day, or set Minimum / Day to No Limit.`,
-        );
-      }
-    }
-
-    if (Number.isFinite(maxPerDay) && totalWeeklyPeriods > totalOpenSlotsAcrossWeek) {
-      reasons.push(
-        `Teacher "${teacher.name}" is assigned ${totalWeeklyPeriods} periods/week, but Max / Day (${maxPerDay}) and available days/periods allow at most ${totalOpenSlotsAcrossWeek} slot(s).`,
-      );
-      solutions.push(
-        `Increase Max / Day (or select No Limit / Custom) for "${teacher.name}", enable more days/periods, or reassign excess periods.`,
-      );
-    }
-
-    if (Number.isFinite(maxConsec) && totalWeeklyPeriods > maxPossibleConsecutiveSlotsWeek) {
-      reasons.push(
-        `Teacher "${teacher.name}" needs ${totalWeeklyPeriods} periods/week, but Max Continuous = ${maxConsec} allows at most ${maxPossibleConsecutiveSlotsWeek} slot(s) given breaks, blocked slots, and daily limits.`,
-      );
-      solutions.push(
-        `Increase Max Continuous (or choose No Limit / Custom) for "${teacher.name}", reduce breaks/blocks, or distribute periods across more days.`,
-      );
-    }
-  }
-
-  return {
-    valid: reasons.length === 0,
-    reasons,
-    solutions: Array.from(new Set(solutions)),
-  };
-}
-
 interface DiagnosticResult {
   exactError: string;
   exactSolutions: string[];
@@ -2705,6 +2597,7 @@ export default function App(): React.ReactElement {
   const [shakeValidation, setShakeValidation] = useState<boolean>(false);
   const [showErrorDetails, setShowErrorDetails] = useState<boolean>(false);
   const [solverSolutions, setSolverSolutions] = useState<string[]>([]);
+  const [solverCauses, setSolverCauses] = useState<string[]>([]);
   const [viewClassId, setViewClassId] = useState<string>('');
   const [confirmResetOpen, setConfirmResetOpen] = useState<boolean>(false);
 
@@ -2851,45 +2744,35 @@ export default function App(): React.ReactElement {
 
     const inst = institutionRef.current;
     const notes = generateNotesRef.current;
-    const unplacedCount = Array.isArray(res.unplaced) ? res.unplaced.length : 0;
+    const report = res.report;
 
-    if (res.slots.length === 0 || res.status !== 'complete') {
-      const reasonCounts = new Map<string, number>();
-      for (const u of res.unplaced ?? []) {
-        reasonCounts.set(u.reason, (reasonCounts.get(u.reason) ?? 0) + 1);
-      }
-      const topReasons = Array.from(reasonCounts.entries())
-        .sort((a, b) => b[1] - a[1])
-        .slice(0, 3)
-        .map(([reason, n]) => `${reason} (×${n})`);
-      const headline =
-        res.slots.length === 0
-          ? 'No lesson could be placed.'
-          : `Only ${res.stats?.placedSessions ?? res.slots.length} of ${res.stats?.totalSessions ?? res.slots.length + unplacedCount} sessions could be placed.`;
-      const proven = (res.warnings ?? [])
-        .filter((w) => w.startsWith('Infeasible:'))
-        .slice(0, 3)
-        .map((w) => w.replace(/^Infeasible:\s*/, ''));
-      const diag = buildExactDiagnostic(
-        [headline, proven.join(' '), topReasons.join('; ')].filter(Boolean).join(' '),
-        inst,
-      );
-      setSolverSolutions((Array.isArray(solver.error?.details)&&solver.error.details.length>0)?solver.error.details.map(String):diag.exactSolutions);
-      setStatusMessage('');
+    if (report && report.errorCount > 0) {
+      const stats = res.stats;
+      setSolverCauses(report.errors);
+      setSolverSolutions(report.solutions);
+      setStatusMessage([...notes, ...(res.warnings ?? [])].join(' '));
       triggerShake(
-        strictMode
-          ? `Error occurred in Strict Mode (Max Continuous, Max / Day, Minimum / Day): ${diag.exactError}`
-          : `Generation Error (Solver Engine): ${diag.exactError}`,
+        `${strictMode ? 'Strict Mode: ' : flexibleMode ? 'Flexible mode: ' : ''}` +
+          `${stats.placedPeriods}/${stats.totalPeriods} period വെച്ച ഏറ്റവും നല്ല ടൈംടേബിൾ താഴെ ഉണ്ട്. ` +
+          `ബാക്കി ${report.errorCount} എറർ. ${report.solutions.length} മാറ്റം വരുത്തിയാൽ എറർ പൂർണ്ണമായി മാറും.`,
       );
       return;
     }
 
     setValidationError('');
+    setSolverCauses([]);
     setSolverSolutions([]);
     setStatusMessage(
-      ['Timetable generated successfully.', ...notes].join(' '),
+      [
+        'Timetable generated successfully.',
+        ...(report && report.loosened.length > 0
+          ? [`Flexible mode അയവ് വരുത്തിയത്: ${report.loosened.slice(0, 12).join('; ')}${report.loosened.length > 12 ? ` (+${report.loosened.length - 12})` : ''}.`]
+          : []),
+        ...notes,
+        ...(res.warnings ?? []),
+      ].join(' '),
     );
-  }, [solver.result, strictMode, triggerShake]);
+  }, [solver.result, strictMode, flexibleMode, triggerShake]);
 
   const stageDraft = useCallback((updater: (prev: Institution) => Institution, msg?: string): void => {
     setValidationError('');
@@ -3196,6 +3079,7 @@ export default function App(): React.ReactElement {
   const handleGenerate = (): void => {
     setValidationError('');
     setStatusMessage('');
+    setSolverCauses([]);
     setSolverSolutions([]);
 
     if (solver.isRunning) {
@@ -3226,34 +3110,16 @@ export default function App(): React.ReactElement {
 
     try {
       const { institution: solverInstitution, notes } = buildSolverInstitution(target);
-      const diag = diagnoseInstitution(solverInstitution, 'Pre-check');
-      if (diag.blocking) {
-        setSolverSolutions((Array.isArray(solver.error?.details)&&solver.error.details.length>0)?solver.error.details.map(String):diag.exactSolutions);
-        triggerShake(
-          strictMode
-            ? `Error occurred in Strict Mode: ${diag.exactError}`
-            : `Cannot generate yet: ${diag.exactError}`,
-        );
+      if (!solverInstitution.allocations.some((a) => a.periodsPerWeek > 0)) {
+        const diag = diagnoseInstitution(solverInstitution, 'Pre-check');
+        setSolverCauses([]);
+        setSolverSolutions(diag.exactSolutions);
+        triggerShake(`Cannot generate yet: ${diag.exactError}`);
         return;
-      }
-
-      if (strictMode) {
-        const strictCheck = validateStrictModeConstraints(solverInstitution);
-        if (!strictCheck.valid) {
-          setSolverSolutions(strictCheck.solutions);
-          triggerShake(
-            `Error occurred in Strict Mode — constraints cannot all be satisfied simultaneously: ${strictCheck.reasons.join(' | ')}`,
-          );
-          return;
-        }
       }
 
       generateNotesRef.current = notes;
       setConfirmResetOpen(false);
-      const solverConfig = solverInstitution.config as unknown as Record<string, unknown>;
-      solverConfig.flexibleFallback = strictMode ? false : flexibleMode;
-      solverConfig.strictMode = strictMode;
-      solverConfig.strictConsecutive = strictMode;
       const reserved = buildReservationLocks(solverInstitution, readPeriodReservations(solverInstitution));
       notes.push(...reserved.notes);
       solver.start({
@@ -3268,7 +3134,8 @@ export default function App(): React.ReactElement {
           ? err.message
           : 'Unexpected failure while running the solver.';
       const diag = buildExactDiagnostic(reason, target);
-      setSolverSolutions((Array.isArray(solver.error?.details)&&solver.error.details.length>0)?solver.error.details.map(String):diag.exactSolutions);
+      setSolverCauses([]);
+      setSolverSolutions(diag.exactSolutions);
       triggerShake(
         strictMode
           ? `Error occurred in Strict Mode: ${diag.exactError}`
@@ -3392,6 +3259,7 @@ export default function App(): React.ReactElement {
     setDraft(cloneInstitution(normalized));
     setHasDraftChanges(false);
     setValidationError('');
+    setSolverCauses([]);
     setSolverSolutions([]);
     setShowErrorDetails(false);
 
@@ -3457,10 +3325,11 @@ export default function App(): React.ReactElement {
     setPeriodGapMinutes(45);
     setNewPeriodUnselectedDays([]);
     setValidationError('');
+    setSolverCauses([]);
     setSolverSolutions([]);
     setShowErrorDetails(false);
     setConfirmResetOpen(false);
-    solver.reset(); setSolverSolutions([]);
+    solver.reset(); setSolverCauses([]); setSolverSolutions([]);
     setStatusMessage('Workspace reset.');
   };
 
@@ -4321,7 +4190,7 @@ export default function App(): React.ReactElement {
                   </button>
                   <label
                     style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, color: '#475569' }}
-                    title="If some lessons still cannot be placed, relax teacher rules one step at a time (consecutive limit, sessions/day, daily limit, weekly limit) and list every compromise."
+                    title="If some lessons still cannot be placed, Max / Day may go 1 over and Minimum / Day 1 under, only where needed, and every such place is listed."
                   >
                     <input
                       type="checkbox"
@@ -4333,7 +4202,7 @@ export default function App(): React.ReactElement {
                   </label>
                   <label
                     style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, color: '#475569' }}
-                    title="Enforce Max Continuous, Max / Day, and Minimum / Day strictly. If no valid timetable satisfies all constraints, report an error with exact reasons."
+                    title="Enforce Max Continuous, Max / Day, and Minimum / Day strictly. If not every lesson fits, show the best timetable with the remaining errors and the changes that fix them."
                   >
                     <input
                       type="checkbox"
@@ -4442,9 +4311,25 @@ export default function App(): React.ReactElement {
                 <div>
                   <strong>Exact Cause:</strong>
                 </div>
-                <div style={{ margin: '4px 0 10px 0' }}>{(solverSolutions.length > 0 || Boolean(solver.error)) ? (<ul style={{ margin: '4px 0 0 18px', padding: 0 }}>{solverSolutions.map((item, i) => (<li key={i}>{item}</li>))}</ul>) : validationError}</div>
+                <div style={{ margin: '4px 0 10px 0' }}>
+                  {solverCauses.length > 0 ? (
+                    <ul style={{ margin: '4px 0 0 18px', padding: 0 }}>
+                      {solverCauses.map((item, i) => (
+                        <li key={i}>{item}</li>
+                      ))}
+                    </ul>
+                  ) : (
+                    validationError
+                  )}
+                </div>
                 <div>
-                  <strong>Exact Solution:</strong>
+                  <strong>
+                    Exact Solution
+                    {solverCauses.length > 0 && solverSolutions.length > 0
+                      ? ` (ഈ ${solverSolutions.length} മാറ്റവും വരുത്തിയാൽ 0 എറർ)`
+                      : ''}
+                    :
+                  </strong>
                 </div>
                 <ol style={{ margin: '6px 0 0 18px', padding: 0 }}>
                   {(solverSolutions.length > 0
