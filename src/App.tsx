@@ -4477,6 +4477,74 @@ export default function App(): React.ReactElement {
               </button>
             </div>
           </div>
+
+          {!solver.isRunning && solver.result && solver.result.slots.length > 0 && (() => {
+            const errCount = solver.result.report?.errorCount ?? 0;
+            const isClean = errCount === 0;
+            const placed = solver.result.stats?.placedPeriods ?? solver.result.slots.length;
+            const total = solver.result.stats?.totalPeriods ?? placed;
+            const secs = ((solver.result.elapsedMs ?? 0) / 1000).toFixed(1);
+            return (
+              <div
+                role="status"
+                aria-live="polite"
+                style={{
+                  marginTop: 12,
+                  padding: '10px 14px',
+                  borderRadius: 10,
+                  border: `1px solid ${isClean ? '#86efac' : '#fcd34d'}`,
+                  background: isClean ? '#f0fdf4' : '#fffbeb',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 12,
+                  flexWrap: 'wrap',
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                  <span
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 5,
+                      padding: '4px 10px',
+                      borderRadius: 999,
+                      fontSize: 12,
+                      fontWeight: 700,
+                      background: isClean ? '#16a34a' : '#d97706',
+                      color: '#ffffff',
+                      letterSpacing: '0.01em',
+                    }}
+                  >
+                    ✓ Generated
+                  </span>
+                  <span style={{ fontSize: 13, fontWeight: 600, color: isClean ? '#14532d' : '#78350f' }}>
+                    {isClean
+                      ? `Generate Complete — ${placed}/${total} periods placed (${secs}s)`
+                      : `Best timetable generated — ${placed}/${total} periods · ${errCount} error(s) remaining (${secs}s)`}
+                  </span>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    onClick={handleViewPdf}
+                    className="btn-generate"
+                    style={{ background: '#1e3a8a', padding: '7px 14px', fontSize: 13 }}
+                  >
+                    View PDF
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleViewExcel}
+                    className="btn-generate"
+                    style={{ background: '#0f766e', padding: '7px 14px', fontSize: 13 }}
+                  >
+                    View Excel
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
         </header>
 
         {confirmResetOpen && (
