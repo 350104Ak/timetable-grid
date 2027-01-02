@@ -1,5 +1,5 @@
 import { useCallback, useRef, useState } from 'react';
-import type { Institution, SolveResult, TimetableSlot } from '../types/timetable';
+import type { Institution, PlacementHint, SolveResult, TimetableSlot } from '../types/timetable';
 
 export interface SolverProgress {
   placedSessions: number;
@@ -40,6 +40,7 @@ export interface StartSolverPayload {
 
 export function useTimetableSolver() {
   const workerRef = useRef<Worker | null>(null);
+  const hintRef = useRef<PlacementHint[]>([]);
   const lastParamsRef = useRef<{
     institution: Institution;
     lockedSlots: TimetableSlot[];
@@ -75,6 +76,7 @@ export function useTimetableSolver() {
       workerRef.current.terminate();
       workerRef.current = null;
     }
+    hintRef.current = [];
     setIsSolving(false);
     setStatus('idle');
     setProgress(null);
@@ -128,6 +130,7 @@ export function useTimetableSolver() {
           });
         } else if (data.type === 'done') {
           setResult(data.result as SolveResult);
+          hintRef.current = (data.result as SolveResult).report?.hint ?? [];
           setIsSolving(false);
           setStatus('done');
           worker.terminate();
@@ -161,11 +164,12 @@ export function useTimetableSolver() {
         type: 'start',
         institution,
         lockedSlots,
+        hint: hintRef.current,
         strictMode,
         flexibleMode,
         options: {
           seed: opts?.seed,
-          maxMs: opts?.maxMs ?? 7000,
+          maxMs: opts?.maxMs ?? 20000,
         },
       });
     },
