@@ -938,9 +938,8 @@ export async function solveTimetable(input: EngineInput, hooks: EngineHooks = {}
         solutions.push(`${inst.subjects[c.subject].name}: ${cellName(c.cell)} കൂടി അനുവദിക്കുക (Advanced → Blocking).`);
       } else {
         const label = { maxDay: 'Max / Day', maxWeek: 'Max / Week', maxConsec: 'Max Continuous', minDay: 'Minimum / Day' }[c.kind];
-        // Flexible mode adds its own slack on top of the setting, so suggest the setting itself.
         const was = m.base[c.kind][c.teacher];
-        const value = c.kind === 'minDay' ? was - c.by : was + c.by;
+        const value = c.value;
         solutions.push(
           `${teacher(c.teacher)}: ${label} ${limit(was)} → ${value > 0 ? value : 'No Limit'} ആക്കുക (Advanced → Concessions).`,
         );

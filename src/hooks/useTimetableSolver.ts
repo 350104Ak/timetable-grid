@@ -41,6 +41,7 @@ export interface StartSolverPayload {
 export function useTimetableSolver() {
   const workerRef = useRef<Worker | null>(null);
   const hintRef = useRef<PlacementHint[]>([]);
+  const lastInstitutionKeyRef = useRef<string>('');
   const lastParamsRef = useRef<{
     institution: Institution;
     lockedSlots: TimetableSlot[];
@@ -77,6 +78,7 @@ export function useTimetableSolver() {
       workerRef.current = null;
     }
     hintRef.current = [];
+    lastInstitutionKeyRef.current = '';
     setIsSolving(false);
     setStatus('idle');
     setProgress(null);
@@ -90,6 +92,11 @@ export function useTimetableSolver() {
       lockedSlots: TimetableSlot[],
       opts?: SolveOptions,
     ) => {
+      const instKey = JSON.stringify(institution);
+      if (lastInstitutionKeyRef.current !== instKey) {
+        hintRef.current = [];
+        lastInstitutionKeyRef.current = instKey;
+      }
       lastParamsRef.current = { institution, lockedSlots, opts };
 
       if (workerRef.current) {

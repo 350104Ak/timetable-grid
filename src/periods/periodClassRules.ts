@@ -15,7 +15,7 @@ export function getPeriodRuleKey(period: PeriodDefinition, index: number): strin
 
 export function parseTimeToMinutes(timeStr: string | undefined): number | null {
   if (!timeStr) return null;
-  const match = /(\d{1,2}):(\d{2})$/.exec(timeStr.trim());
+  const match = /^(\d{1,2}):(\d{2})$/.exec(timeStr.trim());
   if (!match) return null;
   const hours = Number(match[1]);
   const minutes = Number(match[2]);
@@ -40,7 +40,7 @@ export function sortPeriodsByTime(periods: PeriodDefinition[]): PeriodDefinition
     let nextLabel = period.label;
     if (period.kind === 'teaching') {
       teachingNumber += 1;
-      if (/P\d+$/i.test(period.label.trim())) {
+      if (/^P\d+$/i.test(period.label.trim())) {
         nextLabel = `P${teachingNumber}`;
       }
     }

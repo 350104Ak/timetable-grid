@@ -306,7 +306,7 @@ export default function ActionsSection({
     if (!file) return;
     const rows = parseSpreadsheetRows(await file.arrayBuffer());
     const added: Teacher[] = rows
-      .map((r, idx) => {
+      .map((r, idx): Teacher | null => {
         const name = (r.name || r.teacher || r.teachername || r['teacher name'] || '').trim();
         if (!name) return null;
         const code = (r.code || name.slice(0, 3)).trim().toUpperCase();
