@@ -2874,7 +2874,7 @@ export default function App(): React.ReactElement {
         [headline, proven.join(' '), topReasons.join('; ')].filter(Boolean).join(' '),
         inst,
       );
-      setSolverSolutions(diag.exactSolutions);
+      setSolverSolutions((Array.isArray(solver.error?.details)&&solver.error.details.length>0)?solver.error.details.map(String):diag.exactSolutions);
       setStatusMessage('');
       triggerShake(
         strictMode
@@ -3228,7 +3228,7 @@ export default function App(): React.ReactElement {
       const { institution: solverInstitution, notes } = buildSolverInstitution(target);
       const diag = diagnoseInstitution(solverInstitution, 'Pre-check');
       if (diag.blocking) {
-        setSolverSolutions(diag.exactSolutions);
+        setSolverSolutions((Array.isArray(solver.error?.details)&&solver.error.details.length>0)?solver.error.details.map(String):diag.exactSolutions);
         triggerShake(
           strictMode
             ? `Error occurred in Strict Mode: ${diag.exactError}`
@@ -3268,7 +3268,7 @@ export default function App(): React.ReactElement {
           ? err.message
           : 'Unexpected failure while running the solver.';
       const diag = buildExactDiagnostic(reason, target);
-      setSolverSolutions(diag.exactSolutions);
+      setSolverSolutions((Array.isArray(solver.error?.details)&&solver.error.details.length>0)?solver.error.details.map(String):diag.exactSolutions);
       triggerShake(
         strictMode
           ? `Error occurred in Strict Mode: ${diag.exactError}`
