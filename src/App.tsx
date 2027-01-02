@@ -2830,7 +2830,7 @@ export default function App(): React.ReactElement {
     prevSolverRunningRef.current = Boolean(solver.isRunning);
     if (!wasRunning || solver.isRunning) return;
 
-    const solverErr = solver.error; const solverDetailList = Array.isArray((solverErr as { details?: unknown })?.details) ? ((solverErr as { details: unknown[] }).details).map(String).filter(Boolean) : []; if (solverDetailList.length > 0) { setSolverSolutions(solverDetailList); }
+    const solverErr = solver.error; const solverDetailList = Array.isArray((solverErr as { details?: unknown })?.details) ? ((solverErr as { details: unknown[] }).details).map(String).filter(Boolean) : []; if (solverDetailList.length > 0) { setSolverSolutions(solverDetailList); setValidationError(String((solverErr as { message?: string })?.message || solverDetailList[0])); return; }
     if (solverErr) {
       const errMsg = [solverErr.message, ...(solverErr.details ?? []).slice(0, 4)]
         .filter(Boolean)
@@ -3460,7 +3460,7 @@ export default function App(): React.ReactElement {
     setSolverSolutions([]);
     setShowErrorDetails(false);
     setConfirmResetOpen(false);
-    solver.reset();
+    solver.reset(); setSolverSolutions([]);
     setStatusMessage('Workspace reset.');
   };
 
