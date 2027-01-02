@@ -124,12 +124,12 @@ function mergeVerticalBreakColumns(
     }
     const cell = ws.getCell(headerRowIdx, col);
     cell.value = formatBreakLabel(per);
-    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE2E8F0' } };
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFFFFF' } };
     cell.font = { bold: true, size: 8.5, color: { argb: 'FF334155' } };
     cell.alignment = {
       vertical: 'middle',
       horizontal: 'center',
-      textRotation: 90,
+      textRotation: -90,
       wrapText: false,
     };
     cell.border = {
@@ -591,8 +591,8 @@ export function exportTimetableToPdfView(payload: ExportTimetablePayload): void 
           table { width: 100%; border-collapse: collapse; table-layout: fixed; }
           th, td { border: 1px solid #cbd5e1; padding: 6px 4px; text-align: center; vertical-align: middle; }
           th { background: #0f172a; color: #fff; font-size: 10px; }
-          th.break-strip { width: 24px; background: #e2e8f0; color: #334155; padding: 4px 2px; font-size: 8.5px; font-weight: 700; letter-spacing: 0.04em; border-left: 1px solid #94a3b8; border-right: 1px solid #94a3b8; }
-          th.break-strip span { display: inline-block; writing-mode: vertical-rl; transform: rotate(180deg); white-space: nowrap; }
+          th.break-strip { width: 24px; background: #ffffff; color: #334155; padding: 4px 2px; font-size: 8.5px; font-weight: 700; letter-spacing: 0.04em; border-left: 1px solid #94a3b8; border-right: 1px solid #94a3b8; }
+          th.break-strip span { display: inline-block; writing-mode: vertical-rl; white-space: nowrap; }
           .sub-time { font-size: 8px; font-weight: 400; color: #e2e8f0; margin-top: 2px; }
           .day-cell { background: #f1f5f9; font-weight: 700; font-size: 11px; width: 52px; }
           .subj { font-weight: 700; font-size: 10px; }
